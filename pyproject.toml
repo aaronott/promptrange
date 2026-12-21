@@ -1,0 +1,19 @@
+[project]
+name = "promptrange"
+version = "0.4.0"
+description = "Local prompt-injection target range: a support agent with hidden tools, five defence tiers, and an obfuscation-aware grader."
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+promptrange = "promptrange.cli:main"
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["promptrange"]

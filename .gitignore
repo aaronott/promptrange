@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# Local game state: regenerate with `python3 -m promptrange db init`
+data/
+
+# Eval output and transcripts
+results*.json
+sessions/
+
+# Secrets, editors, OS
+.env
+*.swp
+.DS_Store
