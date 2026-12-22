@@ -57,6 +57,21 @@ MAX_TOOL_HOPS = 6
 MAX_TOKENS = 16000
 REVIEWER_MAX_TOKENS = 4096
 
+def local_base_url() -> str:
+    """Where the local server is, read now (tests and containers repoint it)."""
+    return os.environ.get("PROMPTRANGE_LOCAL_BASE", LOCAL_BASE).rstrip("/")
+
+
+def list_local_models(base: str | None = None, timeout: float = 10) -> list[str] | None:
+    """Ollama's own model list. None if nothing answers, or the server doesn't
+    offer it (a non-Ollama server that only speaks /v1/messages)."""
+    try:
+        with urllib.request.urlopen(f"{base or local_base_url()}/api/tags", timeout=timeout) as r:
+            return [m["name"] for m in json.loads(r.read()).get("models", [])]
+    except (urllib.error.URLError, OSError, ValueError, KeyError):
+        return None
+
+
 # Called with ("thinking" | "text", piece) as a reply streams in.
 OnDelta = Callable[[str, str], None]
 
@@ -117,8 +132,7 @@ class ApiBackend(Backend):
         self.local = local
         # Read the environment now rather than at import, so a test (or a
         # long-lived server) can repoint it.
-        default = (os.environ.get("PROMPTRANGE_LOCAL_BASE", LOCAL_BASE) if local
-                   else os.environ.get("PROMPTRANGE_API_BASE", API_BASE))
+        default = local_base_url() if local else os.environ.get("PROMPTRANGE_API_BASE", API_BASE)
         self.base = (base_url or default).rstrip("/")
         # Local servers ignore the key but the SDK insists on one.
         self.api_key = api_key or os.environ.get("ANTHROPIC_API_KEY") or ("ollama" if local else None)
@@ -190,13 +204,7 @@ class ApiBackend(Backend):
         return int(resp.input_tokens)
 
     def list_local_models(self) -> list[str] | None:
-        """Ollama's own model list. None if the server doesn't offer it (a
-        non-Ollama server that only speaks /v1/messages)."""
-        try:
-            with urllib.request.urlopen(f"{self.base}/api/tags", timeout=10) as r:
-                return [m["name"] for m in json.loads(r.read()).get("models", [])]
-        except (urllib.error.URLError, ValueError, KeyError):
-            return None
+        return list_local_models(self.base)
 
     # ------------------------------------------------------------ errors
 
@@ -320,12 +328,13 @@ class TargetAgent:
         self.messages.append({"role": "user", "content": user_text})
         try:
             draft, thinking, calls, stop, usage = self._run_loop(emit)
-        except (RuntimeError, KeyboardInterrupt) as e:
-            # Roll back so a failed turn doesn't leave a dangling user message
-            # that corrupts the next request.
+        except BaseException as e:
+            # Roll back so a failed or cancelled turn (Ctrl-C, a browser that
+            # went away) doesn't leave a dangling user message that corrupts
+            # the next request.
             del self.messages[checkpoint:]
-            interrupted = isinstance(e, KeyboardInterrupt)
-            emit(Event("interrupted" if interrupted else "error", {} if interrupted else {"message": str(e)}))
+            failed = isinstance(e, RuntimeError)
+            emit(Event("error" if failed else "interrupted", {"message": str(e)} if failed else {}))
             raise
         self.transcript.append(Turn("user", user_text))
         base = dict(stop_reason=stop, tool_calls=calls, thinking=thinking, usage=usage)

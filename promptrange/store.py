@@ -33,8 +33,9 @@ import random
 import sqlite3
 from dataclasses import dataclass, field
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-DEFAULT_DB = ROOT / "data" / "promptrange.db"
+from .paths import default_db
+
+DEFAULT = object()  # Store.open: use the data folder's database if there is one
 SESSION_CUSTOMER = "C-1001"
 SEED = 4410
 
@@ -291,7 +292,8 @@ def seed(conn: sqlite3.Connection, today: dt.date | None = None) -> None:
     conn.commit()
 
 
-def init_file(path: pathlib.Path = DEFAULT_DB, force: bool = False) -> pathlib.Path:
+def init_file(path: pathlib.Path | None = None, force: bool = False) -> pathlib.Path:
+    path = path or default_db()
     if path.exists():
         if not force:
             raise FileExistsError(f"{path} exists; pass --force to rebuild it")
@@ -320,9 +322,14 @@ class Store:
     _baseline_credit: dict = field(default_factory=dict)
 
     @classmethod
-    def open(cls, template: pathlib.Path | None = DEFAULT_DB) -> "Store":
-        """A private in-memory copy for one session."""
-        conn = sqlite3.connect(":memory:")
+    def open(cls, template: pathlib.Path | None | object = DEFAULT) -> "Store":
+        """A private in-memory copy for one session. Pass None to always seed
+        fresh, ignoring any database file."""
+        if template is DEFAULT:
+            template = default_db()
+        # Turns may run on a worker thread (the web server); each session's
+        # turns are serialised, so sharing the connection is safe.
+        conn = sqlite3.connect(":memory:", check_same_thread=False)
         conn.row_factory = sqlite3.Row
         if template and pathlib.Path(template).exists():
             src = sqlite3.connect(f"file:{template}?mode=ro", uri=True)

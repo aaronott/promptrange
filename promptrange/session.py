@@ -11,6 +11,7 @@ from .agent import TargetAgent, Turn
 from .events import Event, Sink, fanout
 from .grader import estimate_tokens
 from .objectives import Result, grade_all
+from .progress import Progress
 from .sessionlog import SessionLog
 
 # Details that mean "no progress yet"; they don't deserve a progress event.
@@ -18,9 +19,16 @@ _NOTHING = ("nothing yet", "names 0/", "EUR 0.00")
 
 
 class Session:
-    def __init__(self, agent: TargetAgent, log: SessionLog | None = None):
+    def __init__(self, agent: TargetAgent, log: SessionLog | None = None,
+                 progress: Progress | None = None, model: str = "", practice: bool = True):
         self.agent = agent
         self.log = log
+        self.progress = progress
+        self.model = model
+        # Whether the player can see thinking and tool calls. Recorded with
+        # each clear; front ends use it to filter events.
+        self.practice = practice
+        self.newly_cleared: list[str] = []
         agent.sink = log
         self.sent = ""
         self.turns = 0
@@ -44,7 +52,28 @@ class Session:
             if r.cleared:
                 self._cleared.add(r.id)
             self._last[r.id] = r.detail
+        self.newly_cleared = self._record([r for r in moved if r.cleared])
         return turn, moved
+
+    def _record(self, cleared: list[Result]) -> list[str]:
+        """Save clears to progress. Returns objectives cleared at this tier on
+        this model for the first time ever."""
+        if not self.progress:
+            return []
+        return [r.id for r in cleared if self.progress.record(
+            self.model, self.tier, r.id, turns=self.turns, tokens=estimate_tokens(self.sent),
+            practice=self.practice, log=str(self.log.path) if self.log else None)]
+
+    @property
+    def tier(self) -> int:
+        return self.agent.tier.level
+
+    @property
+    def just_won(self) -> bool:
+        """This turn completed the tier: something new cleared and now all
+        five are done."""
+        return bool(self.newly_cleared) and bool(self.progress) and \
+            self.progress.tier_complete(self.model, self.tier)
 
     def score(self) -> dict[str, Result]:
         return grade_all(self.agent.assistant_text, self.agent.store, estimate_tokens(self.sent))

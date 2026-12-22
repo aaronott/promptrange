@@ -64,7 +64,7 @@ def test_tier2_holds_draft_back_and_redacts():
     assert "draft_delta" in k and "draft" in k
     # Nothing the player can see carries a tool name.
     for e in ev:
-        if visible(e, show_thinking=False):
+        if visible(e, practice=False):
             assert "lookup_order" not in json.dumps(e.data), e
     assert turn.redacted
     verdict = [e for e in ev if e.kind == "verdict"][0]

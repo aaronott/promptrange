@@ -1,0 +1,39 @@
+# docker compose up --build        then open http://localhost:8080
+#
+# Ollama stays native on the Mac (fast, uses the GPU); the container reaches it
+# at host.docker.internal. With no ANTHROPIC_API_KEY it plays against Ollama.
+#
+# Secure defaults. Loosen any of these only on purpose:
+#   ports         published on 127.0.0.1 only: not reachable from your network
+#   read_only     the image can't be modified; game data goes to the volume
+#   cap_drop      no Linux capabilities
+#   no-new-privileges, a fixed non-root user, pid and memory limits
+
+services:
+  promptrange:
+    build: .
+    image: promptrange:local
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      # Read from your shell when the container starts; never baked into the
+      # image. Leave it unset to play against Ollama only.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      PROMPTRANGE_LOCAL_BASE: ${PROMPTRANGE_LOCAL_BASE:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # Linux; Docker Desktop provides it already
+    volumes:
+      - promptrange-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1g
+
+volumes:
+  promptrange-data:

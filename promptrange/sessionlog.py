@@ -22,17 +22,7 @@ import re
 
 from .events import DELTAS, Event
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-
-
-def data_dir() -> pathlib.Path:
-    """Read on each use, so a test or a container can repoint it."""
-    return pathlib.Path(os.environ.get("PROMPTRANGE_DATA", ROOT / "data"))
-
-
-def sessions_dir() -> pathlib.Path:
-    return data_dir() / "sessions"
-
+from .paths import data_dir, sessions_dir  # noqa: F401  (re-exported)
 
 FORMAT = 1
 

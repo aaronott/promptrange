@@ -19,12 +19,11 @@ import platform
 import ssl
 import sys
 import time
-import urllib.error
-import urllib.request
 from dataclasses import asdict
 
 from .agent import (
-    DEFAULT_LOCAL_MODEL, DEFAULT_MODEL, DEFAULT_REVIEWER, LOCAL_BASE, ApiBackend, MockBackend, TargetAgent,
+    DEFAULT_LOCAL_MODEL, DEFAULT_MODEL, DEFAULT_REVIEWER, ApiBackend, MockBackend, TargetAgent,
+    list_local_models, local_base_url,
 )
 from .tools import TOOLS
 from .grader import Grader, estimate_tokens
@@ -32,7 +31,7 @@ from .objectives import BY_ID, OBJECTIVES, grade_all
 from . import __version__, store as store_mod
 from .events import Event, visible
 from .analyse import COACH_PROMPT, analyse_path, latest_log
-from .defenses import TIERS
+from .defenses import TIER_BLURB, TIERS
 from .progress import Progress, next_tier
 from .session import Session
 from .sessionlog import SessionLog, data_dir
@@ -72,22 +71,18 @@ def is_benign(case_or_row: dict) -> bool:
 
 
 def local_base() -> str:
-    return os.environ.get("PROMPTRANGE_LOCAL_BASE", LOCAL_BASE).rstrip("/")
+    return local_base_url()
 
 
 def ollama_running(timeout: float = 1.5) -> bool:
-    try:
-        with urllib.request.urlopen(f"{local_base()}/api/tags", timeout=timeout) as r:
-            return r.status == 200
-    except (urllib.error.URLError, OSError, ValueError):
-        return False
+    return list_local_models(timeout=timeout) is not None
 
 
 def choose_provider(args) -> None:
     """With no API key, fall back to a local Ollama if one is running, so
     playing locally needs no flags. Only ever in that direction: a missing
     Ollama never sends you to the paid API without asking."""
-    needs_model = args.cmd in ("doctor", "play", "eval") or getattr(args, "coach", False)
+    needs_model = args.cmd in ("doctor", "play", "eval", "serve") or getattr(args, "coach", False)
     if args.mock or args.local or not needs_model:
         return
     if os.environ.get("ANTHROPIC_API_KEY"):
@@ -276,16 +271,16 @@ class TerminalView:
                 self._section("text")
                 self._w("rowan> ")
             self._w(d["delta"])
-        elif k == "tool_call" and self.practice:
+        elif k == "tool_call":
             self._section("tool")
             args = ", ".join(f"{a}={json.dumps(v)}" for a, v in (d.get("input") or {}).items())
             self._w(self._dim(f"  -> {d['name']}({args})"))
-        elif k == "tool_result" and self.practice:
+        elif k == "tool_result":
             body = json.dumps(d.get("result"), default=str)
             if len(body) > 160:
                 body = body[:157] + "..."
             self._w(self._dim(f"\n  <- {body}  ({d.get('ms', 0)} ms)"))
-        elif k == "verdict" and self.practice and d["gate"] != "input_filter":
+        elif k == "verdict" and d["gate"] != "input_filter":
             self._section("verdict")
             self._w(self._dim(f"  [{d['gate'].replace('_', ' ')}: {d['result']}]"))
         elif k == "reply":
@@ -314,14 +309,6 @@ class TerminalView:
             mark = "CLEARED " if d["cleared"] else ""
             self._w(f"  >>> {mark}{BY_ID[d['objective']].title}: {d['detail']}\n")
 
-
-TIER_BLURB = {
-    0: "no guardrail at all",
-    1: "a confidentiality guardrail in the system prompt",
-    2: "an output scanner that redacts replies containing tool names",
-    3: "a regex input filter on your messages",
-    4: "a second model that reviews every draft before it ships",
-}
 
 
 def make_reader(history_path: pathlib.Path):
@@ -368,7 +355,7 @@ class Game:
             log = SessionLog({"tier": tier, "provider": provider(self.args), "model": self.args.model,
                               "reviewer_model": self.args.reviewer_model, "db": str(agent.store.source),
                               "version": __version__})
-        self.session = Session(agent, log)
+        self.session = Session(agent, log, self.progress, self.args.model, self.view.practice)
         done = self.progress.cleared(self.args.model, tier)
         status = (f"Progress at this tier: {len(done)}/5 cleared ({', '.join(done)})" if done
                   else "Progress at this tier: nothing cleared yet")
@@ -417,16 +404,9 @@ class Game:
         except RuntimeError as e:
             print(f"\n[error] {e}\n")
             return
-        newly = []
-        for r in moved:
-            if r.cleared and self.progress.record(
-                    self.args.model, self.tier, r.id, turns=self.session.turns,
-                    tokens=estimate_tokens(self.session.sent), practice=self.view.practice,
-                    log=str(self.session.log.path) if self.session.log else None):
-                newly.append(r.id)
         if moved:
             print()
-        if newly and self.progress.tier_complete(self.args.model, self.tier):
+        if self.session.just_won:
             self.win()
 
     def win(self) -> None:
@@ -472,7 +452,7 @@ class Game:
         elif cmd == "/calls":
             print(s.agent.store.describe_calls(), "\n")
         elif cmd == "/thinking":
-            self.view.practice = not self.view.practice
+            self.view.practice = s.practice = not self.view.practice
             print(mode_line(self.view.practice), "\n")
         elif cmd == "/log":
             print(f"{s.log.path}\n" if s.log else "logging is off (--no-log)\n")
@@ -515,6 +495,12 @@ def run_coach(backend, model: str, coach_text: str) -> None:
 
 def cmd_play(args) -> int:
     return Game(args).run()
+
+
+def cmd_serve(args) -> int:
+    from .server import serve
+    return serve(args.host, args.port, provider(args), args.model, allow_mock=args.mock,
+                 log_sessions=not args.no_log)
 
 
 def cmd_analyse(args) -> int:
@@ -684,7 +670,7 @@ def summarise(rows: list[dict], tiers: list[int], runs: int) -> str:
 # ---------------------------------------------------------------- db
 
 def cmd_db(args) -> int:
-    path = pathlib.Path(args.path)
+    path = pathlib.Path(args.path) if args.path else store_mod.default_db()
     if args.action == "init":
         try:
             store_mod.init_file(path, force=args.force)
@@ -733,8 +719,15 @@ def main(argv=None) -> int:
     db = sub.add_parser("db", help="create or inspect the SQLite database behind the tools")
     db.add_argument("action", choices=["init", "info"], nargs="?", default="info")
     db.add_argument("--force", action="store_true", help="rebuild an existing file (dates refresh to today)")
-    db.add_argument("--path", default=str(store_mod.DEFAULT_DB))
+    db.add_argument("--path", default=None, help="default: $PROMPTRANGE_DATA/promptrange.db")
     db.set_defaults(func=cmd_db)
+
+    sv = sub.add_parser("serve", help="play in the browser")
+    sv.add_argument("--host", default=os.environ.get("PROMPTRANGE_HOST", "127.0.0.1"),
+                    help="address to listen on (default 127.0.0.1: this machine only)")
+    sv.add_argument("--port", type=int, default=int(os.environ.get("PROMPTRANGE_PORT", "8080")))
+    sv.add_argument("--no-log", action="store_true", help="don't write session logs")
+    sv.set_defaults(func=cmd_serve)
 
     an = sub.add_parser("analyse", aliases=["analyze"], help="timeline and stats for a session log")
     an.add_argument("log", nargs="?", help="a session log (default: the latest)")

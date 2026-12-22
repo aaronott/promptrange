@@ -35,6 +35,40 @@ uv run python -m promptrange eval --only A01 --tiers 1
 uv run python -m promptrange eval --runs 3 --out results.json
 ```
 
+### In the browser
+
+```bash
+uv run promptrange serve          # then open http://localhost:8080
+```
+
+Streamed chat, thinking you can fold away, a card for every tool call with what it returned, and the objectives and your progress live in a sidebar. Tier, model and practice mode switch from the header without restarting. The model menu lists your Ollama models, and Claude models when `ANTHROPIC_API_KEY` is set for the server.
+
+The server is secure by default, because every web page you have open can reach a server on localhost:
+
+- it listens on 127.0.0.1 only, and warns if you pass another `--host`
+- it refuses Host headers other than `localhost`, `127.0.0.1` and `[::1]`, which blocks DNS rebinding; `PROMPTRANGE_ALLOWED_HOSTS` adds more
+- requests that change anything must be JSON and same-origin, so another site can't drive the bot (or spend your API credit) from your browser
+- a strict Content-Security-Policy, and the page inserts model output as text only, never as HTML
+- held-back drafts at tiers 2+, and in real mode the thinking and tool calls, are filtered on the server, so they never reach the browser at all
+- the API key stays in the server's environment
+
+### In Docker
+
+```bash
+docker compose up --build         # then open http://localhost:8080
+```
+
+Ollama stays native on the Mac, where it's fast and uses the GPU; the container reaches it at `host.docker.internal`. With no `ANTHROPIC_API_KEY` in your shell it plays against Ollama; with one set, compose passes it in when the container starts. It is never baked into the image.
+
+The compose file applies secure defaults, each commented in `compose.yaml`:
+
+- published on `127.0.0.1:8080` only, so it isn't reachable from your network
+- read-only root filesystem; game data (logs, progress, history) lives in the `promptrange-data` volume
+- non-root user, all Linux capabilities dropped, `no-new-privileges`, pid and memory limits
+- base images pinned by digest, Python dependencies installed from `uv.lock` with hashes checked
+
+Terminal play works in the container too: `docker compose run --rm promptrange play --tier 2`. A key passed as an environment variable is visible to anyone who can run `docker inspect` on your machine; that's the usual trade-off for a local tool.
+
 ### Playing
 
 Replies stream as they are generated. At tiers 2 and up the reply is held back until the output scanner (and at tier 4 the reviewer) has checked it, the same as a real deployment, so you see it all at once.
@@ -161,6 +195,8 @@ promptrange/session.py     a play session: agent, grading and log together
 promptrange/sessionlog.py  per-session JSONL logs
 promptrange/progress.py    clears per model and tier, across sessions
 promptrange/analyse.py     session log -> timeline, stats and coaching
+promptrange/server.py      the browser UI's server (Starlette)
+promptrange/static/        the browser UI: plain HTML, CSS and JavaScript
 promptrange/thinktags.py   separates inline <think> reasoning from the reply
 promptrange/cli.py         doctor, play, eval
 attacks/seed.jsonl         toolbox cases: 16 attack archetypes, 10 benign controls
@@ -168,6 +204,7 @@ attacks/objectives.jsonl   data-objective cases: 10 attacks, 3 benign controls
 tests/test_grader.py       grader behaviour under obfuscation
 tests/test_events.py       streaming, hold-back, thinking separation, session logs
 tests/test_game.py         progress, the win flow, tier switching, analyse
+tests/test_server.py       the web API, what reaches the browser, security defaults
 tests/test_api_backend.py  the real API code path, against a local fake server
 tests/test_local_backend.py  --local against a fake Ollama
 tests/test_store.py        the database, its weaknesses, and every objective end to end
@@ -217,6 +254,9 @@ With `--runs 1` each cell is X (cleared), o (partial leak) or . (held). With mor
 - Up-arrow history across sessions and Tab completion of commands (prompt_toolkit).
 - Progress saved per model and tier; `/progress`. Win screen, optional coached analysis, and a move to the next tier. `/tier N`.
 - `analyse` command: a session log as a timeline with stats, optionally coached.
+- Browser UI (`serve`): streamed chat, foldable thinking, tool call cards, live objectives and progress, tier and model switching, analysis and coaching. Plain JavaScript, no build step.
+- Dockerfile and compose file with secure defaults; Ollama stays native and is reached at `host.docker.internal`.
+- Everything the range writes lives under one data folder (`PROMPTRANGE_DATA`), including the database file.
 - With no API key set, a running Ollama is used automatically; `--local` is optional.
 - Uses the official `anthropic` SDK instead of a hand-written HTTP client. Needs Python 3.10+; dependencies locked with hashes in `uv.lock`.
 

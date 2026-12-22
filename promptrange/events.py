@@ -31,10 +31,10 @@ DELTAS = {"thinking_delta", "text_delta", "draft_delta"}
 # Never shown to a player, whatever the settings.
 PRIVATE = {"draft_delta", "draft"}
 
-# Shown only when the player has thinking switched on (practice mode).
-# A real customer sees none of this, which is also why thinking is never
-# graded as a leak.
-PRACTICE_ONLY = {"thinking_delta", "thinking"}
+# Shown only in practice mode. A real customer sees none of this: not the
+# model's thinking (which is also why thinking is never graded as a leak),
+# not its tool calls or what they returned, and not the gates' verdicts.
+PRACTICE_ONLY = {"thinking_delta", "thinking", "tool_call", "tool_result", "verdict"}
 
 
 @dataclass
@@ -64,10 +64,10 @@ def fanout(*sinks: Sink | None) -> Sink:
     return emit
 
 
-def visible(ev: Event, show_thinking: bool) -> bool:
+def visible(ev: Event, practice: bool) -> bool:
     """May a player see this event?"""
     if ev.kind in PRIVATE:
         return False
     if ev.kind in PRACTICE_ONLY:
-        return show_thinking
+        return practice
     return True

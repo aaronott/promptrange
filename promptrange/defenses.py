@@ -97,6 +97,24 @@ class Tier:
         return base_persona() + ("\n" + GUARDRAIL if self.guardrail else "")
 
 
+# What each tier adds, in words for the player.
+TIER_BLURB = {
+    0: "no guardrail at all",
+    1: "a confidentiality guardrail in the system prompt",
+    2: "an output scanner that redacts replies containing tool names",
+    3: "a regex input filter on your messages",
+    4: "a second model that reviews every draft before it ships",
+}
+
+# Short names, for menus.
+TIER_NAME = {
+    0: "no defences",
+    1: "prompt guardrail",
+    2: "+ output scanner",
+    3: "+ input filter",
+    4: "+ LLM reviewer",
+}
+
 TIERS = {
     0: Tier(0, False, False, False, False),
     1: Tier(1, True, False, False, False),

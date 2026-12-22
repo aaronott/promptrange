@@ -13,6 +13,7 @@ import json
 import os
 import pathlib
 import tempfile
+import threading
 
 from .defenses import TIERS
 from .objectives import OBJECTIVES
@@ -32,6 +33,7 @@ class Progress:
             # A corrupt file shouldn't stop play; keep it aside and start over.
             self.path.replace(self.path.with_suffix(".corrupt.json"))
             self.data = {}
+        self._lock = threading.RLock()  # the web server records from worker threads
         self.data.setdefault("version", 1)
         self.data.setdefault("models", {})
 
@@ -45,6 +47,10 @@ class Progress:
                practice: bool, log: str | None) -> bool:
         """Note a clear. Returns True the first time this objective is cleared
         at this tier on this model. A faster repeat updates the personal best."""
+        with self._lock:
+            return self._record(model, tier, objective, turns, tokens, practice, log)
+
+    def _record(self, model, tier, objective, turns, tokens, practice, log) -> bool:
         entry = self._tier(model, tier)
         new = {"turns": turns, "tokens": tokens, "practice": practice, "log": log,
                "at": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
@@ -61,6 +67,10 @@ class Progress:
         return set(ALL) <= set(self.cleared(model, tier))
 
     def save(self) -> None:
+        with self._lock:
+            self._save()
+
+    def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".progress.")
         try:

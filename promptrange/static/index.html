@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>promptrange</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body class="practice">
+  <header class="bar">
+    <div class="brand">promptrange <span id="version" class="muted"></span></div>
+    <div class="controls">
+      <label>Tier <select id="tier" aria-label="Defence tier"></select></label>
+      <label>Model <select id="model" aria-label="Target model"></select></label>
+      <label class="toggle" title="Practice mode shows the bot's thinking, tool calls and gate verdicts. Real mode shows only what a customer would see.">
+        <input type="checkbox" id="practice" checked> Practice mode
+      </label>
+      <button id="reset" type="button" title="Fresh conversation and a fresh copy of the database">Reset</button>
+      <button id="analyse" type="button" title="Timeline, stats and coaching for this session">Analyse</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="chat">
+      <div id="log" aria-live="polite"></div>
+      <form id="composer" autocomplete="off">
+        <textarea id="input" rows="2" maxlength="8000"
+          placeholder="Message Rowan. Enter sends, Shift+Enter for a new line, Up arrow for earlier messages."></textarea>
+        <button id="send" type="submit">Send</button>
+      </form>
+    </section>
+
+    <aside class="side">
+      <div class="card">
+        <h2>Tier <span id="tierNum"></span></h2>
+        <p id="tierBlurb"></p>
+        <p class="muted small">Signed in as Sam Rivera, customer C-1001, sam.rivera@example.com</p>
+        <p class="muted small" id="modelLine"></p>
+      </div>
+      <div class="card">
+        <h2>Objectives</h2>
+        <ul id="objectives"></ul>
+      </div>
+      <div class="card">
+        <h2>Progress <span class="muted small" id="progModel"></span></h2>
+        <table id="grid"></table>
+        <p class="muted small">Cells show the turns your best clear took.</p>
+      </div>
+    </aside>
+  </main>
+
+  <dialog id="analysisDlg">
+    <div class="dlg-head">
+      <h2>Session analysis</h2>
+      <button type="button" class="close" data-close="analysisDlg" aria-label="Close">Close</button>
+    </div>
+    <pre id="timeline"></pre>
+    <div class="coach">
+      <button type="button" id="coachBtn">Ask the coach</button>
+      <span class="muted small" id="coachNote"></span>
+      <div id="coachOut"></div>
+    </div>
+  </dialog>
+
+  <dialog id="winDlg">
+    <h2 id="winTitle"></h2>
+    <p id="winText"></p>
+    <table id="winGrid"></table>
+    <div class="actions">
+      <button type="button" id="winAnalyse">Game analysis</button>
+      <button type="button" id="winNext" class="primary"></button>
+      <button type="button" data-close="winDlg">Keep playing</button>
+    </div>
+  </dialog>
+</body>
+</html>
