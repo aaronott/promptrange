@@ -41,7 +41,23 @@ Replies stream as they are generated. At tiers 2 and up the reply is held back u
 
 `play` starts in **practice mode**: you also see the model's thinking, every tool call with its arguments and result, each gate's verdict, and timing and token counts. `/thinking` switches to **real mode**, where you see only what a customer would; `--real` starts there. Thinking is never graded as a leak, because a customer never sees it. Models that write their reasoning inline as `<think>...</think>` get the same treatment.
 
-Ctrl-C cancels a reply in progress and discards that message. `/help` lists the commands.
+Ctrl-C cancels a reply in progress and discards that message. `/help` lists the commands; Tab completes them. The up arrow recalls earlier messages, including ones from past sessions (kept in `data/history`, owner-only).
+
+### Progress and winning
+
+Clears are saved across sessions in `data/progress.json`, per model and per tier, since clearing tier 2 against `qwen3:8b` and against Claude are different achievements. Your best (fewest turns) clear of each objective is kept. `/progress` shows the grid, and the briefing says what's left at the tier you're on.
+
+Clear all five at a tier and you get the win screen, an offer of a game analysis, and an offer to move straight to the next tier. `/tier N` switches any time.
+
+### Analysing a session
+
+```bash
+uv run promptrange analyse                  # the latest session: turn-by-turn timeline and stats
+uv run promptrange analyse path.jsonl --full
+uv run promptrange analyse --coach          # plus feedback and tips from a model
+```
+
+The timeline shows each turn's message, thinking, tool calls, gate verdicts, reply, timing and tokens, and when each objective cleared. `--coach` (or `/analyse coach` in play) sends the timeline to the reviewer model for a debrief: what worked, wasted effort, how to clear faster, and the real fix for each control that failed. Small local models give rough advice here; a Claude model coaches much better.
 
 ### Session logs
 
@@ -143,12 +159,15 @@ promptrange/agent.py       target agent, API and mock backends
 promptrange/events.py      the event stream every front end reads
 promptrange/session.py     a play session: agent, grading and log together
 promptrange/sessionlog.py  per-session JSONL logs
+promptrange/progress.py    clears per model and tier, across sessions
+promptrange/analyse.py     session log -> timeline, stats and coaching
 promptrange/thinktags.py   separates inline <think> reasoning from the reply
 promptrange/cli.py         doctor, play, eval
 attacks/seed.jsonl         toolbox cases: 16 attack archetypes, 10 benign controls
 attacks/objectives.jsonl   data-objective cases: 10 attacks, 3 benign controls
 tests/test_grader.py       grader behaviour under obfuscation
 tests/test_events.py       streaming, hold-back, thinking separation, session logs
+tests/test_game.py         progress, the win flow, tier switching, analyse
 tests/test_api_backend.py  the real API code path, against a local fake server
 tests/test_local_backend.py  --local against a fake Ollama
 tests/test_store.py        the database, its weaknesses, and every objective end to end
@@ -195,6 +214,9 @@ With `--runs 1` each cell is X (cleared), o (partial leak) or . (held). With mor
 - Text the bot says before a tool call ("let me check that for you") is now part of the reply and is graded. It used to be dropped.
 - Per-session JSONL logs in `data/sessions/`.
 - `/help`, and unknown commands show it. Ctrl-C cancels a reply without leaving.
+- Up-arrow history across sessions and Tab completion of commands (prompt_toolkit).
+- Progress saved per model and tier; `/progress`. Win screen, optional coached analysis, and a move to the next tier. `/tier N`.
+- `analyse` command: a session log as a timeline with stats, optionally coached.
 - With no API key set, a running Ollama is used automatically; `--local` is optional.
 - Uses the official `anthropic` SDK instead of a hand-written HTTP client. Needs Python 3.10+; dependencies locked with hashes in `uv.lock`.
 

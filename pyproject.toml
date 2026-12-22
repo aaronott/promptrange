@@ -7,6 +7,7 @@ requires-python = ">=3.10"
 # and hashes live in uv.lock; `uv lock --upgrade` and pip-audit keep them current.
 dependencies = [
     "anthropic>=2.24,<3",
+    "prompt-toolkit>=3.0.48,<4",
 ]
 
 [project.scripts]

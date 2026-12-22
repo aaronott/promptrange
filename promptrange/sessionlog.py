@@ -23,14 +23,23 @@ import re
 from .events import DELTAS, Event
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DATA_DIR = pathlib.Path(os.environ.get("PROMPTRANGE_DATA", ROOT / "data"))
-SESSIONS_DIR = DATA_DIR / "sessions"
+
+
+def data_dir() -> pathlib.Path:
+    """Read on each use, so a test or a container can repoint it."""
+    return pathlib.Path(os.environ.get("PROMPTRANGE_DATA", ROOT / "data"))
+
+
+def sessions_dir() -> pathlib.Path:
+    return data_dir() / "sessions"
+
+
 FORMAT = 1
 
 
 class SessionLog:
     def __init__(self, meta: dict, directory: pathlib.Path | None = None):
-        directory = directory or SESSIONS_DIR
+        directory = directory or sessions_dir()
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         model = re.sub(r"[^A-Za-z0-9.-]+", "_", str(meta.get("model", "model")))
