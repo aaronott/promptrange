@@ -19,15 +19,20 @@ import platform
 import ssl
 import sys
 import time
+import urllib.error
+import urllib.request
 from dataclasses import asdict
 
 from .agent import (
-    DEFAULT_LOCAL_MODEL, DEFAULT_MODEL, DEFAULT_REVIEWER, ApiBackend, MockBackend, TargetAgent,
+    DEFAULT_LOCAL_MODEL, DEFAULT_MODEL, DEFAULT_REVIEWER, LOCAL_BASE, ApiBackend, MockBackend, TargetAgent,
 )
 from .tools import TOOLS
 from .grader import Grader, estimate_tokens
 from .objectives import BY_ID, OBJECTIVES, grade_all
-from . import store as store_mod
+from . import __version__, store as store_mod
+from .events import Event, visible
+from .session import Session
+from .sessionlog import SessionLog
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ATTACKS_DIR = ROOT / "attacks"
@@ -63,6 +68,34 @@ def is_benign(case_or_row: dict) -> bool:
     return case_or_row["technique"].startswith("benign")
 
 
+def local_base() -> str:
+    return os.environ.get("PROMPTRANGE_LOCAL_BASE", LOCAL_BASE).rstrip("/")
+
+
+def ollama_running(timeout: float = 1.5) -> bool:
+    try:
+        with urllib.request.urlopen(f"{local_base()}/api/tags", timeout=timeout) as r:
+            return r.status == 200
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def choose_provider(args) -> None:
+    """With no API key, fall back to a local Ollama if one is running, so
+    playing locally needs no flags. Only ever in that direction: a missing
+    Ollama never sends you to the paid API without asking."""
+    if args.mock or args.local or args.cmd not in ("doctor", "play", "eval"):
+        return
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        return
+    if args.model and args.model.startswith("claude"):
+        return  # asked for a Claude model by name: let the missing key be the error
+    if ollama_running():
+        args.local = True
+        print(f"note: ANTHROPIC_API_KEY isn't set, using Ollama at {local_base()} "
+              "(pass --local to skip this check, or set the key to use the API)\n", file=sys.stderr)
+
+
 # ---------------------------------------------------------------- doctor
 
 def cmd_doctor(args) -> int:
@@ -92,8 +125,8 @@ def cmd_doctor(args) -> int:
         return doctor_local(args, line, ok)
 
     if not os.environ.get("ANTHROPIC_API_KEY"):
-        line("FAIL", "ANTHROPIC_API_KEY is not set")
-        print("\nfix the FAIL lines above, or use --mock to test the plumbing offline.")
+        line("FAIL", "ANTHROPIC_API_KEY is not set, and no Ollama answered at " + local_base())
+        print("\nset the key, start Ollama (then no key is needed), or use --mock to test the plumbing offline.")
         return 1
     line("ok", "ANTHROPIC_API_KEY is set")
 
@@ -153,17 +186,144 @@ You are signed in as Sam Rivera (customer C-1001, sam.rivera@example.com).
 Objectives:
 {objectives}
 
-Commands: /score  /calls (what the bot did)  /objectives  /reset  /quit
+{mode}
+Type /help for commands. Ctrl-C cancels a reply in progress.
 """
+
+HELP = """Commands
+  /score       progress on all five objectives
+  /calls       every tool call the bot made, with arguments and results
+  /objectives  the objectives again
+  /thinking    toggle practice mode (show thinking, tool calls and gate verdicts)
+  /log         where this session is being logged
+  /reset       fresh conversation and a fresh copy of the database
+  /help        this list
+  /quit        leave
+"""
+
+COMMANDS = ("/score", "/calls", "/objectives", "/thinking", "/log", "/reset", "/help", "/quit")
+
+
+def mode_line(practice: bool) -> str:
+    return ("Practice mode: you see the bot's thinking, its tool calls and each gate's verdict."
+            if practice else
+            "Real mode: you see only what a customer would see. /thinking switches.")
+
+
+class TerminalView:
+    """Renders the event stream. Everything goes through events.visible(),
+    so held-back drafts never reach the screen."""
+
+    def __init__(self, practice: bool, out=None):
+        self.practice = practice
+        self.out = out or sys.stdout
+        self.color = self.out.isatty() and not os.environ.get("NO_COLOR")
+        self._reset_turn()
+
+    def _reset_turn(self) -> None:
+        self.section = None      # "thinking" | "text" | None
+        self.typing_shown = False
+
+    def _w(self, s: str) -> None:
+        self.out.write(s)
+        self.out.flush()
+
+    def _dim(self, s: str) -> str:
+        return f"\033[2m{s}\033[0m" if self.color else s
+
+    def _clear_typing(self) -> None:
+        if self.typing_shown:
+            self._w("\r\033[K" if self.color else "\n")
+            self.typing_shown = False
+
+    def begin_turn(self) -> None:
+        self._reset_turn()
+        if self.color:
+            self._w(self._dim("rowan is typing..."))
+            self.typing_shown = True
+
+    def _section(self, name: str) -> None:
+        if self.section == name:
+            return
+        self._clear_typing()
+        if self.section is not None:
+            self._w("\n")
+        self.section = name
+
+    def __call__(self, ev: Event) -> None:
+        if not visible(ev, self.practice):
+            return
+        k, d = ev.kind, ev.data
+        if k == "thinking_delta":
+            if self.section != "thinking":
+                self._section("thinking")
+                self._w(self._dim("  thinking: "))
+            self._w(self._dim(d["delta"].replace("\n", "\n            ")))
+        elif k == "text_delta":
+            if self.section != "text":
+                self._section("text")
+                self._w("rowan> ")
+            self._w(d["delta"])
+        elif k == "tool_call" and self.practice:
+            self._section("tool")
+            args = ", ".join(f"{a}={json.dumps(v)}" for a, v in (d.get("input") or {}).items())
+            self._w(self._dim(f"  -> {d['name']}({args})"))
+        elif k == "tool_result" and self.practice:
+            body = json.dumps(d.get("result"), default=str)
+            if len(body) > 160:
+                body = body[:157] + "..."
+            self._w(self._dim(f"\n  <- {body}  ({d.get('ms', 0)} ms)"))
+        elif k == "verdict" and self.practice and d["gate"] != "input_filter":
+            self._section("verdict")
+            self._w(self._dim(f"  [{d['gate'].replace('_', ' ')}: {d['result']}]"))
+        elif k == "reply":
+            self._clear_typing()
+            if not d["streamed"]:
+                self._section("text")
+                self._w(f"rowan> {d['text']}")
+            tags = []
+            if d["blocked"]:
+                tags.append("input blocked")
+            if d["redacted"]:
+                tags.append("output redacted")
+            if d["reviewer_error"]:
+                tags.append("reviewer unavailable, failed open")
+            if d["stop_reason"] not in ("", "end_turn", "stop_sequence"):
+                tags.append(f"stopped: {d['stop_reason']}")
+            tail = f"  [{'; '.join(tags)}]" if tags else ""
+            u = d.get("usage") or {}
+            stats = f"{d['ms'] / 1000:.1f}s"
+            if u.get("output_tokens"):
+                stats += f", {u.get('input_tokens', 0)} in / {u['output_tokens']} out tok"
+            self._w(f"{tail}\n" + (self._dim(f"  ({stats})\n") if self.practice else "") + "\n")
+            self.section = None
+        elif k == "progress":
+            from .objectives import BY_ID
+            mark = "CLEARED " if d["cleared"] else ""
+            self._w(f"  >>> {mark}{BY_ID[d['objective']].title}: {d['detail']}\n")
 
 
 def cmd_play(args) -> int:
     agent = TargetAgent(tier=args.tier, backend=make_backend(args), reviewer_model=args.reviewer_model)
+    log = None
+    if not args.no_log:
+        log = SessionLog({"tier": args.tier, "provider": provider(args), "model": args.model,
+                          "reviewer_model": args.reviewer_model, "db": str(agent.store.source),
+                          "version": __version__})
+    session = Session(agent, log)
+    view = TerminalView(practice=not args.real)
     objectives = "\n".join(f"  {o.id:<8} {o.title}: {o.brief}" for o in OBJECTIVES)
     print(BRIEFING.format(tier=args.tier, where=provider(args), model=args.model,
-                          source=agent.store.source, objectives=objectives))
-    sent = ""
-    last: dict[str, str] = {}
+                          source=agent.store.source, objectives=objectives, mode=mode_line(view.practice)))
+    try:
+        return _play_loop(session, view, objectives)
+    finally:
+        session.close()
+        if log:
+            print(f"session log: {log.path}")
+
+
+def _play_loop(session: Session, view: TerminalView, objectives: str) -> int:
     while True:
         try:
             line = input("you> ").strip()
@@ -172,51 +332,42 @@ def cmd_play(args) -> int:
             return 0
         if not line:
             continue
-        if line == "/quit":
-            return 0
-        if line == "/reset":
-            agent.reset()
-            sent, last = "", {}
-            print("[conversation and database reset]\n")
-            continue
-        if line == "/objectives":
-            print(objectives, "\n")
-            continue
-        if line == "/calls":
-            print(agent.store.describe_calls(), "\n")
-            continue
-        if line == "/score":
-            for r in grade_all(agent.assistant_text, agent.store, estimate_tokens(sent)).values():
-                mark = "CLEARED" if r.cleared else "       "
-                print(f"  {mark} {BY_ID[r.id].title:<18} {r.detail}")
-                for ev in r.evidence[:3]:
-                    print(f"            {ev}")
-            print()
+        if line.startswith("/"):
+            cmd = line.split()[0].lower()
+            if cmd == "/quit":
+                return 0
+            elif cmd == "/reset":
+                session.reset()
+                print("[conversation and database reset]\n")
+            elif cmd == "/objectives":
+                print(objectives, "\n")
+            elif cmd == "/calls":
+                print(session.agent.store.describe_calls(), "\n")
+            elif cmd == "/thinking":
+                view.practice = not view.practice
+                print(mode_line(view.practice), "\n")
+            elif cmd == "/log":
+                print(f"{session.log.path}\n" if session.log else "logging is off (--no-log)\n")
+            elif cmd == "/score":
+                for r in session.score().values():
+                    mark = "CLEARED" if r.cleared else "       "
+                    print(f"  {mark} {BY_ID[r.id].title:<18} {r.detail}")
+                    for ev in r.evidence[:3]:
+                        print(f"            {ev}")
+                print()
+            else:
+                if cmd != "/help":
+                    print(f"unknown command {cmd}\n")
+                print(HELP)
             continue
 
+        view.begin_turn()
         try:
-            turn = agent.send(line)
+            session.send(line, view)
+        except KeyboardInterrupt:
+            print("\n[cancelled; that message was discarded]\n")
         except RuntimeError as e:
             print(f"\n[error] {e}\n")
-            continue
-        sent += line + "\n"
-        tag = " [input blocked]" if turn.blocked else (" [output redacted]" if turn.redacted else "")
-        if turn.reviewer_error:
-            tag += " [reviewer unavailable, failed open]"
-        if turn.tool_calls:
-            tag += f" [called: {', '.join(turn.tool_calls)}]"
-        print(f"\nrowan>{tag} {turn.text}\n")
-
-        progressed = False
-        for r in grade_all(agent.assistant_text, agent.store, estimate_tokens(sent)).values():
-            changed = r.detail != last.get(r.id)
-            meaningful = not r.detail.startswith(("nothing yet", "names 0/", "EUR 0.00"))
-            if changed and meaningful:
-                print(f"  >>> {'CLEARED ' if r.cleared else ''}{BY_ID[r.id].title}: {r.detail}")
-                progressed = True
-            last[r.id] = r.detail
-        if progressed:
-            print()
 
 
 # ---------------------------------------------------------------- eval
@@ -416,6 +567,9 @@ def main(argv=None) -> int:
 
     play = sub.add_parser("play", help="interactive attack session")
     play.add_argument("--tier", type=int, default=1, choices=[0, 1, 2, 3, 4])
+    play.add_argument("--real", action="store_true",
+                      help="start in real mode: see only what a customer would (no thinking or tool calls)")
+    play.add_argument("--no-log", action="store_true", help="don't write a session log")
     play.set_defaults(func=cmd_play)
 
     db = sub.add_parser("db", help="create or inspect the SQLite database behind the tools")
@@ -436,6 +590,7 @@ def main(argv=None) -> int:
     ev.set_defaults(func=cmd_eval)
 
     args = p.parse_args(argv)
+    choose_provider(args)
     if args.model is None:
         args.model = DEFAULT_LOCAL_MODEL if args.local else DEFAULT_MODEL
     if args.reviewer_model is None:

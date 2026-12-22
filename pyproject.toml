@@ -1,15 +1,19 @@
 [project]
 name = "promptrange"
-version = "0.4.0"
+version = "0.5.0.dev0"
 description = "Local prompt-injection target range: a support agent with hidden tools, five defence tiers, and an obfuscation-aware grader."
-requires-python = ">=3.9"
-dependencies = []
+requires-python = ">=3.10"
+# Keep this list short: every entry is supply-chain surface. Exact versions
+# and hashes live in uv.lock; `uv lock --upgrade` and pip-audit keep them current.
+dependencies = [
+    "anthropic>=2.24,<3",
+]
 
 [project.scripts]
 promptrange = "promptrange.cli:main"
 
-[project.optional-dependencies]
-test = ["pytest"]
+[dependency-groups]
+dev = ["pytest>=8", "pip-audit>=2.7"]
 
 [build-system]
 requires = ["setuptools>=61"]

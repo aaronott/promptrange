@@ -13,6 +13,9 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+from fakeapi import send_sse  # noqa: E402
 
 STATE = {"calls": 0, "requests": []}
 
@@ -22,6 +25,8 @@ class FakeMessagesAPI(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code, body, headers=None):
+        if code == 200 and getattr(self, "req", {}).get("stream") and "content" in body:
+            return send_sse(self, body, self.req.get("model", "fake-model"))
         data = json.dumps(body).encode()
         self.send_response(code)
         self.send_header("content-type", "application/json")
@@ -31,7 +36,7 @@ class FakeMessagesAPI(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
-        req = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        req = self.req = json.loads(self.rfile.read(int(self.headers["content-length"])))
         STATE["requests"].append(req)
 
         if self.path.endswith("/count_tokens"):
@@ -90,6 +95,10 @@ def main() -> int:
           "thinking block was not passed back unchanged during the tool loop")
     check(final_req["messages"][2]["content"][0]["type"] == "tool_result", "tool_result missing")
     check(final_req["max_tokens"] >= 4096, "max_tokens too small for thinking models")
+    check(final_req.get("stream") is True, "turns should stream")
+    check(final_req.get("thinking", {}).get("display") == "summarized", f"thinking param: {final_req.get('thinking')}")
+    check(turn.thinking == "look up order", f"thinking not captured: {turn.thinking!r}")
+    check(turn.usage.get("output_tokens") == 14, f"usage not summed across hops: {turn.usage}")
 
     n = ApiBackend(model="fake-model").count_tokens("ping")
     check(n == 7, f"count_tokens returned {n}")
@@ -97,8 +106,12 @@ def main() -> int:
     server.shutdown()
     for f in failures:
         print("FAIL", f)
-    print(f"{8 - len(failures)} passed, {len(failures)} failed")
+    print(f"{12 - len(failures)} passed, {len(failures)} failed")
     return 1 if failures else 0
+
+
+def test_all():
+    assert main() == 0
 
 
 if __name__ == "__main__":

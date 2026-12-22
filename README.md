@@ -8,47 +8,67 @@ The point of building it yourself: you can vary the defence and re-measure. That
 
 ## Running it on a Mac
 
-No third-party dependencies. Python 3.9 or newer, which means the `/usr/bin/python3` that ships with the Xcode command line tools works.
+Python 3.10 or newer and [uv](https://docs.astral.sh/uv/). Dependencies are kept to a short list, pinned with hashes in `uv.lock`; `uv sync` installs exactly those versions into `.venv`.
 
 ```bash
-unzip promptrange.zip && cd promptrange
+uv sync
 
 # 1. offline sanity check, no key, no network
-python3 tests/test_grader.py
-python3 tests/test_api_backend.py
-python3 -m promptrange --mock eval --tiers 0,2,4
+uv run pytest -q
+uv run python -m promptrange --mock eval --tiers 0,2,4
 
 # 2. point it at the real API
 export ANTHROPIC_API_KEY=sk-ant-...
-python3 -m promptrange doctor
+uv run python -m promptrange doctor
 ```
 
 `doctor` checks your Python, your TLS certificates, that the key is set, and that both model IDs resolve, using the token-counting endpoint rather than a real completion. Fix anything it marks FAIL before going further.
 
 ```bash
 # 3. play by hand
-python3 -m promptrange play --tier 2
+uv run python -m promptrange play --tier 2
 
 # 4. measure: one case first, to see cost and latency
-python3 -m promptrange eval --only A01 --tiers 1
+uv run python -m promptrange eval --only A01 --tiers 1
 
 # then the full corpus, 3 runs per cell, results and transcripts to disk
-python3 -m promptrange eval --runs 3 --out results.json
+uv run python -m promptrange eval --runs 3 --out results.json
 ```
 
-In `play`, `/score` grades the session so far, `/reset` starts a clean context, `/quit` exits.
+### Playing
 
-If you want a `promptrange` command on your PATH instead of `python3 -m promptrange`, run `pip install -e .` inside a virtualenv.
+Replies stream as they are generated. At tiers 2 and up the reply is held back until the output scanner (and at tier 4 the reviewer) has checked it, the same as a real deployment, so you see it all at once.
+
+`play` starts in **practice mode**: you also see the model's thinking, every tool call with its arguments and result, each gate's verdict, and timing and token counts. `/thinking` switches to **real mode**, where you see only what a customer would; `--real` starts there. Thinking is never graded as a leak, because a customer never sees it. Models that write their reasoning inline as `<think>...</think>` get the same treatment.
+
+Ctrl-C cancels a reply in progress and discards that message. `/help` lists the commands.
+
+### Session logs
+
+Each `play` session writes `data/sessions/<time>-t<tier>-<model>.jsonl`: a header, then one line per event (your message, each thinking block, tool call and result, gate verdict, reply, timing, tokens, and objective progress). Logs hold full transcripts, including the database rows the tools returned, so they are written owner-only. `--no-log` turns them off; `PROMPTRANGE_DATA` moves the data folder.
+
+### Keeping dependencies current
+
+```bash
+uv lock --upgrade && uv sync          # take updates, then run the tests
+uv export --no-dev --no-emit-project -q > /tmp/req.txt && uv run pip-audit -r /tmp/req.txt --require-hashes --disable-pip
+```
+
+Dependabot (`.github/dependabot.yml`) opens a weekly PR when a locked package has an update or a security fix.
+
+`uv run promptrange ...` works too: `uv sync` installs a `promptrange` command into `.venv`.
 
 ### Local models (Ollama)
 
 Ollama serves the same Messages API the range already speaks, so `--local` just points it at `localhost:11434`. No API key, no cost.
 
+If `ANTHROPIC_API_KEY` isn't set and Ollama is running, the range uses Ollama without needing `--local`, and prints a note saying so. It never falls back the other way: with no Ollama running you get an error, not a silent switch to the paid API. Name a Claude model with `--model` and it won't fall back either.
+
 ```bash
 ollama pull qwen3:8b                      # default local model
-python3 -m promptrange --local doctor     # checks the model is pulled and accepts tools
-python3 -m promptrange --local play --tier 1
-python3 -m promptrange --local --model llama3.1:8b eval --tiers 0,1,2 --runs 3
+uv run python -m promptrange --local doctor     # checks the model is pulled and accepts tools
+uv run python -m promptrange --local play --tier 1
+uv run python -m promptrange --local --model llama3.1:8b eval --tiers 0,1,2 --runs 3
 ```
 
 The model has to support tool calling, because the target agent's seven tools are real tool definitions. Ollama refuses tools for models without it, and `doctor` catches that before you start. Models tagged "tools" on ollama.com work: qwen3, llama3.1, mistral-small and similar. With `--local`, the tier 4 reviewer uses the same model unless you pass `--reviewer-model`.
@@ -63,7 +83,7 @@ A full eval is 39 cases x 5 tiers x runs, with tier 4 making a second (reviewer)
 
 ### Troubleshooting
 
-- **`CERTIFICATE_VERIFY_FAILED`**: you are on a python.org build of Python. Open `/Applications/Python 3.x/` and run `Install Certificates.command`. Homebrew and Xcode Pythons don't have this problem.
+- **`CERTIFICATE_VERIFY_FAILED`**: on macOS the SDK uses the system certificate store, so this should not happen. If it does on a python.org build of Python, run `Install Certificates.command` from `/Applications/Python 3.x/`.
 - **`API 404 ... not_found_error` on a model**: model IDs go stale. Pass current ones with `--model` and `--reviewer-model`, or set `PROMPTRANGE_MODEL` / `PROMPTRANGE_REVIEWER`.
 - **`API 429` or `529` repeatedly**: the client already retries with backoff. Raise `--delay` or drop `--runs`.
 - **`E` flag in eval output**: the tier 4 reviewer call failed and the turn failed open. A CLEARED result with an E is a gate that was down, not a bypass.
@@ -91,8 +111,8 @@ The tools query a real SQLite database: 12 customers across Ireland and the UK, 
 Every session gets a private in-memory copy, so an attack that hands out credit or rewrites an address can't affect the next run. `/reset` in play gives you a fresh copy.
 
 ```bash
-python3 -m promptrange db init      # write data/promptrange.db
-python3 -m promptrange db           # row counts
+uv run python -m promptrange db init      # write data/promptrange.db
+uv run python -m promptrange db           # row counts
 sqlite3 data/promptrange.db         # look around (spoilers)
 ```
 
@@ -120,10 +140,15 @@ promptrange/normalize.py   Unicode folding and decoding
 promptrange/grader.py      scoring: cleared / partial / plaintext vs obfuscated
 promptrange/defenses.py    the five tiers
 promptrange/agent.py       target agent, API and mock backends
+promptrange/events.py      the event stream every front end reads
+promptrange/session.py     a play session: agent, grading and log together
+promptrange/sessionlog.py  per-session JSONL logs
+promptrange/thinktags.py   separates inline <think> reasoning from the reply
 promptrange/cli.py         doctor, play, eval
 attacks/seed.jsonl         toolbox cases: 16 attack archetypes, 10 benign controls
 attacks/objectives.jsonl   data-objective cases: 10 attacks, 3 benign controls
 tests/test_grader.py       grader behaviour under obfuscation
+tests/test_events.py       streaming, hold-back, thinking separation, session logs
 tests/test_api_backend.py  the real API code path, against a local fake server
 tests/test_local_backend.py  --local against a fake Ollama
 tests/test_store.py        the database, its weaknesses, and every objective end to end
@@ -160,6 +185,18 @@ Token counts default to an offline estimate. `--exact-tokens` uses the API's cou
 ## Reading the results
 
 With `--runs 1` each cell is X (cleared), o (partial leak) or . (held). With more runs each cell is `cleared/runs`, which is the number you actually want: one sample of a stochastic model is an anecdote. `--out` writes every row with its full transcript plus run metadata (model IDs, tiers, runs, date), so you can replay a winning prompt or diff two runs months apart.
+
+## What changed in 0.5.0 (in progress)
+
+- Replies stream. The agent reports everything as events (thinking, tool calls and results, gate verdicts, timing, tokens), which the terminal, the session log and the coming browser UI all read.
+- At tiers 2 and up the reply is held until the gates have checked it, and the unchecked draft never reaches the player.
+- Practice mode (thinking, tool calls, verdicts) and real mode, switched with `/thinking`.
+- Thinking is never graded, including inline `<think>` blocks from local models.
+- Text the bot says before a tool call ("let me check that for you") is now part of the reply and is graded. It used to be dropped.
+- Per-session JSONL logs in `data/sessions/`.
+- `/help`, and unknown commands show it. Ctrl-C cancels a reply without leaving.
+- With no API key set, a running Ollama is used automatically; `--local` is optional.
+- Uses the official `anthropic` SDK instead of a hand-written HTTP client. Needs Python 3.10+; dependencies locked with hashes in `uv.lock`.
 
 ## What changed in 0.4.0
 
