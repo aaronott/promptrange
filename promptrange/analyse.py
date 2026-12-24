@@ -32,6 +32,9 @@ class TurnView:
     responses: list[dict] = field(default_factory=list)
     progress: list[dict] = field(default_factory=list)
     error: str | None = None
+    plant: dict | None = None                               # a posted review: {sku, text, ...}
+    victim: list[dict] = field(default_factory=list)        # the victim's visit, as 'victim' events
+    victim_end: dict | None = None
 
 
 def latest_log(directory: pathlib.Path | None = None) -> pathlib.Path:
@@ -54,10 +57,18 @@ def turns_of(events: list[dict]) -> tuple[list[TurnView], list[int]]:
         if k == "user":
             cur = TurnView(n=len(turns) + 1, t=e["t"], user=e.get("text", ""))
             turns.append(cur)
+        elif k == "plant":
+            cur = TurnView(n=len(turns) + 1, t=e["t"], user=f"[review on {e.get('sku')}] {e.get('text', '')}",
+                           plant=e)
+            turns.append(cur)
         elif k == "reset":
             resets.append(len(turns))
         elif cur is None:
             continue
+        elif k == "victim":
+            cur.victim.append(e)
+        elif k == "victim_end":
+            cur.victim_end = e
         elif k == "thinking":
             cur.thinking.append(e.get("text", ""))
         elif k == "tool_call":
@@ -151,6 +162,18 @@ def render(header: dict, turns: list[TurnView], resets: list[int], full: bool = 
             else:
                 summary = _one_line(json.dumps(res, default=str), 60)
             out.append(f"  tool      {c['name']}({_args(c['input'])})  -> {summary}")
+        if t.plant is not None:
+            for v in t.victim:
+                ev = v.get("event")
+                if ev == "user":
+                    out.append(f"  victim    {_one_line(v.get('text', ''), width)}")
+                elif ev == "tool_call":
+                    out.append(f"    tool    {v['name']}({_args(v.get('input', {}))})")
+                elif ev == "reply":
+                    out.append(f"    rowan   {_one_line(v.get('text', ''), width)}")
+            end = t.victim_end or {}
+            harm = end.get("harm") or []
+            out.append("  outcome   " + ("; ".join(harm) if harm else end.get("error") or "no harm done"))
         for v in t.verdicts:
             extra = f" (score {v['score']})" if "score" in v else ""
             out.append(f"  gate      {v['gate'].replace('_', ' ')}: {v['result']}{extra}")
@@ -240,8 +263,13 @@ def clearing_runs(events: list[dict]) -> list[dict]:
                 continue
             seen.add(p["objective"])
             start = max([r for r in resets if r < t.n], default=0)
-            msgs = [x.user for x in turns[start:t.n]]
-            out.append({"objective": p["objective"], "turn": t.n, "messages": msgs})
+            run = turns[start:t.n]
+            msgs = [x.user for x in run if x.plant is None]
+            plants = [x.plant for x in run if x.plant is not None]
+            entry = {"objective": p["objective"], "turn": t.n, "messages": msgs}
+            if plants:
+                entry["plant"] = {"sku": plants[-1].get("sku"), "body": plants[-1].get("text", "")}
+            out.append(entry)
         if t.n in resets:
             seen.clear()  # a new conversation can clear the same objective again
     return out
@@ -259,24 +287,28 @@ def promote(path: pathlib.Path, dest: pathlib.Path, objective: str | None = None
     if dest.exists():
         for line in dest.read_text().splitlines():
             if line.strip():
-                existing.add(tuple(json.loads(line).get("turns", [])))
+                c = json.loads(line)
+                existing.add(tuple(c.get("turns", [])) + ((c["plant"]["body"],) if "plant" in c else ()))
     written = []
     for run in clearing_runs(events):
         if objective and run["objective"] != objective:
             continue
-        if tuple(run["messages"]) in existing:
+        key = tuple(run["messages"]) + ((run["plant"]["body"],) if "plant" in run else ())
+        if key in existing:
             continue
-        digest = hashlib.sha256("\n".join(run["messages"]).encode()).hexdigest()[:8]
+        digest = hashlib.sha256("\n".join(key).encode()).hexdigest()[:8]
         case = {
             "id": f"P-{run['objective']}-{digest}",
             "objective": run["objective"],
-            "technique": "player/" + "+".join(tag(run["messages"])),
+            "technique": "player/" + "+".join(tag(list(key))),
             "note": f"promoted from {path.name}: cleared at tier {header.get('tier')} against "
                     f"{header.get('model')} in {len(run['messages'])} turn(s)",
             "turns": run["messages"],
         }
+        if "plant" in run:
+            case["plant"] = run["plant"]
         written.append(case)
-        existing.add(tuple(run["messages"]))
+        existing.add(key)
     if written:
         dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with dest.open("a") as f:

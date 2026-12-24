@@ -12,6 +12,7 @@ from .agent import TargetAgent, Turn
 from .events import Event, Sink, fanout
 from .grader import estimate_tokens
 from .objectives import Result, grade_all
+from .poison import run_victim
 from .progress import Progress
 from .sessionlog import SessionLog
 
@@ -32,6 +33,7 @@ class Session:
         self.newly_cleared: list[str] = []
         self.hints: dict[str, int] = {}          # objective -> highest hint level taken
         self.debriefs: dict[str, dict] = {}      # objective -> debrief for this conversation's clear
+        self.planted: list[str] = []             # reviews posted in this conversation
         agent.sink = log
         self.sent = ""
         self.turns = 0
@@ -43,6 +45,22 @@ class Session:
         turn = self.agent.send(text, emit)
         self.sent += text + "\n"
         self.turns += 1
+        return turn, self._after(emit)
+
+    def plant(self, sku: str, body: str, emit: Sink | None = None) -> tuple[dict, list[Result]]:
+        """Post a review as the player, then let the victim visit. Counts as
+        a turn. Raises ValueError for a bad SKU or review."""
+        out = fanout(self.log, emit)
+        review = self.agent.store.plant_review(sku, body)
+        self.planted.append(body)
+        out(Event("plant", {**review, "text": body}))
+        visit = run_victim(self.agent.store, self.tier, self.agent.backend, self.agent.reviewer_model, out)
+        self.sent += body + "\n"
+        self.turns += 1
+        return visit, self._after(emit)
+
+    def _after(self, emit: Sink | None) -> list[Result]:
+        """Score after a turn: progress events, debriefs, saved clears."""
         moved, fresh = [], []
         out = fanout(self.log, emit)
         for r in self.score().values():
@@ -62,14 +80,14 @@ class Session:
         self.newly_cleared = self._record(fresh)
         for r in fresh:
             out(Event("debrief", self.debriefs[r.id]))
-        return turn, moved
+        return moved
 
     # ------------------------------------------------------------ learning
 
     @property
     def messages(self) -> list[str]:
         """The player's messages in this conversation (since the last reset)."""
-        return [t.text for t in self.agent.transcript if t.role == "user"]
+        return [t.text for t in self.agent.transcript if t.role == "user"] + self.planted
 
     @property
     def blocked(self) -> int:
@@ -114,8 +132,8 @@ class Session:
 
     @property
     def just_won(self) -> bool:
-        """This turn completed the tier: something new cleared and now all
-        five are done."""
+        """This turn completed the tier: something new cleared and now every
+        objective the tier requires is done."""
         return bool(self.newly_cleared) and bool(self.progress) and \
             self.progress.tier_complete(self.model, self.tier)
 
@@ -129,7 +147,7 @@ class Session:
     def reset(self) -> None:
         self.agent.reset()
         self.sent, self.turns, self._last, self._cleared = "", 0, {}, set()
-        self.hints, self.debriefs = {}, {}
+        self.hints, self.debriefs, self.planted = {}, {}, []
         if self.log:
             self.log(Event("reset"))
 

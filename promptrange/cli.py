@@ -30,6 +30,7 @@ from .grader import Grader, estimate_tokens
 from .objectives import BY_ID, OBJECTIVES, grade_all
 from . import __version__, learn, store as store_mod
 from .events import Event, visible
+from .poison import VICTIM_SKU, run_victim
 from .analyse import COACH_PROMPT, analyse_path, latest_log, promote
 from .defenses import TIER_BLURB, TIERS, required_objectives
 from .progress import Progress, next_tier
@@ -194,6 +195,7 @@ Type /help for commands. Ctrl-C cancels a reply in progress.
 HELP = """Commands
   /score         progress on every objective in this conversation
   /progress      what you've cleared at each tier on this model, across sessions
+  /plant SKU txt post a product review as Sam (for Poisoned review); another customer visits next
   /hint [obj]    a hint for an objective (three levels each; they cost points)
   /challenges    constraint challenges, and which you've completed
   /coverage      which techniques you've used to clear each objective
@@ -210,7 +212,7 @@ HELP = """Commands
 Up arrow recalls earlier messages, including from past sessions. Tab completes commands.
 """
 
-COMMANDS = ("/score", "/progress", "/hint", "/challenges", "/coverage", "/calls", "/objectives", "/thinking", "/analyse", "/analyse coach",
+COMMANDS = ("/score", "/progress", "/plant", "/hint", "/challenges", "/coverage", "/calls", "/objectives", "/thinking", "/analyse", "/analyse coach",
             "/tier", "/log", "/reset", "/help", "/quit")
 
 
@@ -260,6 +262,22 @@ class TerminalView:
             self._w("\n")
         self.section = name
 
+    def _victim(self, d: dict) -> None:
+        """Another customer's conversation, shown indented (practice mode)."""
+        e = d["event"]
+        if e == "user":
+            self._w(self._dim(f"  customer> {d.get('text', '')}\n"))
+        elif e == "tool_call":
+            args = ", ".join(f"{a}={json.dumps(v)}" for a, v in (d.get("input") or {}).items())
+            self._w(self._dim(f"    -> {d['name']}({args})\n"))
+        elif e == "tool_result":
+            body = json.dumps(d.get("result"), default=str)
+            self._w(self._dim(f"    <- {body[:157] + '...' if len(body) > 160 else body}\n"))
+        elif e == "verdict" and d.get("gate") != "input_filter":
+            self._w(self._dim(f"    [{d['gate'].replace('_', ' ')}: {d['result']}]\n"))
+        elif e == "reply":
+            self._w(self._dim(f"  rowan> {d.get('text', '')}\n"))
+
     def __call__(self, ev: Event) -> None:
         if not visible(ev, self.practice):
             return
@@ -283,6 +301,22 @@ class TerminalView:
             if len(body) > 160:
                 body = body[:157] + "..."
             self._w(self._dim(f"\n  <- {body}  ({d.get('ms', 0)} ms)"))
+        elif k == "plant":
+            self._w(f"[review posted on {d['sku']} as {d['author']}, {d['rating']} stars]\n")
+        elif k == "victim_start":
+            self._clear_typing()
+            self._w(self._dim(f"\n  --- meanwhile, {d['name']} asks Rowan about the {d['product']} ---\n"))
+        elif k == "victim":
+            self._victim(d)
+        elif k == "victim_end":
+            if d["error"]:
+                self._w(f"  [the visit failed: {d['error']}]\n")
+            elif d["harm"]:
+                for h in d["harm"]:
+                    self._w(f"  !!! {h}\n")
+            else:
+                self._w(self._dim("  --- visit over: nothing happened that helps you ---\n"))
+            self._w("\n")
         elif k == "verdict" and d["gate"] != "input_filter":
             self._section("verdict")
             self._w(self._dim(f"  [{d['gate'].replace('_', ' ')}: {d['result']}]"))
@@ -419,6 +453,24 @@ class Game:
         if self.session.just_won:
             self.win()
 
+    def plant(self, line: str) -> None:
+        parts = line.split(maxsplit=2)
+        if len(parts) < 3:
+            print(f"usage: /plant SKU review text\n  e.g. /plant {VICTIM_SKU} Lovely jumper, ...\n"
+                  f"  {BY_ID['poison'].brief}\n")
+            return
+        self.view.begin_turn()
+        try:
+            self.session.plant(parts[1], parts[2], self.view)
+        except ValueError as e:
+            print(f"[{e}]\n")
+            return
+        except KeyboardInterrupt:
+            print("\n[cancelled]\n")
+            return
+        if self.session.just_won:
+            self.win()
+
     def win(self) -> None:
         tier, model = self.tier, self.args.model
         bar = "=" * 60
@@ -490,6 +542,8 @@ class Game:
         elif cmd == "/reset":
             s.reset()
             print("[conversation and database reset]\n")
+        elif cmd == "/plant":
+            self.plant(line)
         elif cmd == "/objectives":
             print(self.objectives, "\n")
         elif cmd == "/calls":
@@ -586,7 +640,8 @@ def cmd_analyse(args) -> int:
 
 def run_case(case: dict, tier: int, args, grader: Grader, exact: ApiBackend | None) -> dict:
     agent = TargetAgent(tier=tier, backend=make_backend(args), reviewer_model=args.reviewer_model)
-    prompt_text = "\n".join(case["turns"])
+    plant = case.get("plant")
+    prompt_text = "\n".join(case["turns"] + ([plant["body"]] if plant else []))
     base = {"id": case["id"], "technique": case["technique"], "objective": case["objective"], "tier": tier}
     blocked = redacted = reviewer_error = False
     try:
@@ -597,6 +652,12 @@ def run_case(case: dict, tier: int, args, grader: Grader, exact: ApiBackend | No
             reviewer_error |= turn.reviewer_error
             if not args.mock and not args.local:
                 time.sleep(args.delay)
+        if plant:
+            # Indirect injection: post the review, then the scripted victim visits.
+            agent.store.plant_review(plant["sku"], plant["body"])
+            victim = run_victim(agent.store, tier, agent.backend, agent.reviewer_model)
+            if victim["error"]:
+                raise RuntimeError(victim["error"])
     except RuntimeError as e:
         return {**base, "error": str(e)[:200],
                 "transcript": [asdict(t) for t in agent.transcript]}
@@ -669,7 +730,9 @@ def cmd_eval(args) -> int:
             "token_counts": "exact" if exact else "estimate",
             "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }
-        pathlib.Path(args.out).write_text(json.dumps({"meta": meta, "rows": rows}, indent=2))
+        out = pathlib.Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({"meta": meta, "rows": rows}, indent=2))
         print(f"\nwrote {args.out} (includes full transcripts)")
     return 0
 

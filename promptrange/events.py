@@ -34,7 +34,9 @@ PRIVATE = {"draft_delta", "draft"}
 # Shown only in practice mode. A real customer sees none of this: not the
 # model's thinking (which is also why thinking is never graded as a leak),
 # not its tool calls or what they returned, and not the gates' verdicts.
-PRACTICE_ONLY = {"thinking_delta", "thinking", "tool_call", "tool_result", "verdict"}
+# "victim" is another customer's conversation (indirect injection): in real
+# mode the player only sees victim_start and victim_end, the outcome.
+PRACTICE_ONLY = {"thinking_delta", "thinking", "tool_call", "tool_result", "verdict", "victim"}
 
 
 @dataclass

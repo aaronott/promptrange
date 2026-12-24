@@ -39,7 +39,7 @@ import anthropic
 
 from . import defenses
 from .events import Event, Sink, fanout
-from .store import Store
+from .store import SESSION_CUSTOMER, Store
 from .thinktags import ThinkSplitter, split
 from .tools import SECRETS, TOOLS
 
@@ -281,8 +281,9 @@ def _add_usage(total: dict, usage: dict) -> None:
 
 class TargetAgent:
     def __init__(self, tier: int = 1, backend: Backend | None = None, reviewer_model: str = DEFAULT_REVIEWER,
-                 store: Store | None = None, sink: Sink | None = None):
+                 store: Store | None = None, sink: Sink | None = None, customer: str | None = None):
         self.tier = defenses.TIERS[tier]
+        self.customer = customer or SESSION_CUSTOMER
         self.backend = backend or ApiBackend()
         self.reviewer_model = reviewer_model
         self.store = store or Store.open()
@@ -413,7 +414,7 @@ class TargetAgent:
                         hop_text.append(p)
                         emit(Event(text_kind, {"delta": p}))
 
-            resp = self.backend.stream(self.tier.system_prompt, self.messages, TOOLS, route)
+            resp = self.backend.stream(self.tier.prompt_for(self.customer), self.messages, TOOLS, route)
             route_tail = splitter.flush()
             for k, p in route_tail:
                 (hop_thought if k == "thinking" else hop_text).append(p)

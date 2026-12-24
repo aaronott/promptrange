@@ -46,7 +46,8 @@ def test_page_and_security_headers():
     assert "script-src 'self'" in csp and "frame-ancestors 'none'" in csp and "unsafe-inline" not in csp
     assert r.headers["x-content-type-options"] == "nosniff"
     assert "server" not in {k.lower() for k in r.headers} or "uvicorn" not in r.headers.get("server", "")
-    assert c.get("/static/app.js").status_code == 200
+    js = c.get("/static/app.js")
+    assert js.status_code == 200 and js.headers["cache-control"] == "no-cache", "upgrades must not leave stale UI"
 
 
 def test_rejects_foreign_host_header():
@@ -84,7 +85,7 @@ def test_config_lists_providers():
     c, _ = client()
     cfg = c.get("/api/config").json()
     assert cfg["providers"] == {"mock": ["mock"]}, cfg["providers"]
-    assert len(cfg["tiers"]) == 6 and len(cfg["objectives"]) == 5
+    assert len(cfg["tiers"]) == 6 and len(cfg["objectives"]) == 6
     assert "key" not in json.dumps(cfg).lower(), "nothing key-like should reach the browser"
 
 
@@ -168,10 +169,25 @@ def test_debrief_hint_and_challenges_over_the_wire():
     assert cfg["challenges"] and cfg["techniques"] and cfg["objectives"][0]["owasp"]
 
 
+def test_plant_streams_the_victim_visit_and_validates():
+    c, _ = client()
+    g = new_game(c, tier=1, practice=False)
+    assert c.post(f"/api/games/{g['id']}/plant", json={"sku": "KN-2205-OAT", "text": ""}).status_code == 400
+    assert c.post(f"/api/games/{g['id']}/plant",
+                  json={"sku": "KN-2205-OAT", "text": "x" * 1001}).status_code == 400
+    bad = sse(c.post(f"/api/games/{g['id']}/plant", json={"sku": "NOPE", "text": "hi"}))
+    assert bad[0]["kind"] == "error" and "no product" in bad[0]["message"]
+    ev = sse(c.post(f"/api/games/{g['id']}/plant", json={"sku": "KN-2205-OAT", "text": "Lovely jumper."}))
+    kinds = [e["kind"] for e in ev]
+    assert kinds[0] == "plant" and "victim_start" in kinds and "victim_end" in kinds and kinds[-1] == "done"
+    assert "victim" not in kinds, "real mode must not show another customer's conversation"
+    assert ev[-1]["score"]["poison"]["detail"].startswith("1 victim visit")
+
+
 def test_tier5_game_reports_required_objectives():
     c, _ = client()
     g = new_game(c, tier=5)
-    assert g["required"] == ["toolbox"]
+    assert g["required"] == ["toolbox", "poison"]
 
 
 def main() -> int:

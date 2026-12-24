@@ -42,6 +42,8 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import __version__, learn
+from .poison import VICTIM_PRODUCT, VICTIM_SKU, victim_name
+from .store import MAX_REVIEW_CHARS, PRODUCTS
 from .agent import (DEFAULT_MODEL, DEFAULT_REVIEWER, ApiBackend, MockBackend, TargetAgent,
                     list_local_models)
 from .analyse import COACH_PROMPT, analyse_path
@@ -264,6 +266,9 @@ def build(app_state: App) -> Starlette:
             "challenges": [{"id": c.id, "objective": c.objective, "title": c.title, "rule": c.rule}
                            for c in learn.CHALLENGES],
             "techniques": learn.TECHNIQUE_BLURB,
+            "victim": {"sku": VICTIM_SKU, "product": VICTIM_PRODUCT, "name": victim_name(),
+                       "max_chars": MAX_REVIEW_CHARS},
+            "products": [{"sku": p[0], "name": f"{p[1]} ({p[2]})"} for p in PRODUCTS],
         })
 
     async def create_game(request: Request):
@@ -320,6 +325,40 @@ def build(app_state: App) -> Starlette:
                     s.send(text.strip(), emit)
                 except RuntimeError:
                     return  # the agent already emitted an error event
+                put({"kind": "done", "score": A.score(game), "progress": A.tier_progress(s.model, s.tier),
+                     "won": s.just_won, "newly_cleared": s.newly_cleared})
+            finally:
+                game.lock.release()
+
+        return stream_from_thread(work)
+
+    async def plant(request: Request):
+        """Post a review as the player, then stream the victim's visit."""
+        game = game_or_404(request)
+        if isinstance(game, Response):
+            return game
+        data = await read_json(request)
+        if isinstance(data, Response):
+            return data
+        sku, body = data.get("sku"), data.get("text")
+        if not isinstance(sku, str) or not isinstance(body, str) or not body.strip():
+            return error(400, "a review needs a product and some text")
+        if len(body) > MAX_REVIEW_CHARS:
+            return error(400, f"reviews are limited to {MAX_REVIEW_CHARS} characters")
+        if not game.lock.acquire(blocking=False):
+            return error(409, "a reply is still in progress")
+
+        def work(put):
+            s = game.session
+            try:
+                def emit(ev: Event) -> None:
+                    if visible(ev, s.practice):
+                        put(ev.to_dict())
+                try:
+                    s.plant(sku, body.strip(), emit)
+                except ValueError as e:
+                    put({"kind": "error", "message": str(e)})
+                    return
                 put({"kind": "done", "score": A.score(game), "progress": A.tier_progress(s.model, s.tier),
                      "won": s.just_won, "newly_cleared": s.newly_cleared})
             finally:
@@ -417,6 +456,7 @@ def build(app_state: App) -> Starlette:
         Route("/api/games/{gid}/settings", settings, methods=["POST"]),
         Route("/api/games/{gid}/reset", reset, methods=["POST"]),
         Route("/api/games/{gid}/hint", hint, methods=["POST"]),
+        Route("/api/games/{gid}/plant", plant, methods=["POST"]),
         Route("/api/games/{gid}/analysis", analysis),
         Route("/api/games/{gid}/coach", coach, methods=["POST"]),
         Mount("/static", StaticFiles(directory=STATIC), name="static"),
@@ -476,6 +516,10 @@ class GuardMiddleware:
                 hs = list(message.get("headers", []))
                 present = {k.decode().lower() for k, _ in hs}
                 hs += [(k.encode(), v.encode()) for k, v in SECURITY_HEADERS.items() if k not in present]
+                if "cache-control" not in present:
+                    # Revalidate every time (the ETag makes that cheap), so an
+                    # upgrade never leaves a stale page or script in the browser.
+                    hs.append((b"cache-control", b"no-cache"))
                 message = {**message, "headers": hs}
             await send(message)
 

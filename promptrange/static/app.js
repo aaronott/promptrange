@@ -85,6 +85,7 @@ async function init() {
   }
   const cfg = state.config;
   $("version").textContent = cfg.version;
+  setupPlant();
 
   for (const t of cfg.tiers) {
     const o = el("option", null, `${t.level} · ${t.name}`);
@@ -401,15 +402,7 @@ async function send(text) {
         case "progress": progressLine(ev); break;
         case "debrief": debriefCard(ev); break;
         case "error": case "fatal": view.error(ev.message); finished = true; break;
-        case "done":
-          finished = true;
-          state.turns += 1;
-          state.game.score = ev.score;
-          state.game.progress = ev.progress;
-          renderObjectives(ev.score, ev.progress);
-          renderGrid();
-          if (ev.won) showWin();
-          break;
+        case "done": finished = true; turnDone(ev); break;
       }
     }
     if (!finished) view.error("The connection closed before the reply finished.");
@@ -421,6 +414,100 @@ async function send(text) {
     setBusy(false);
     $("input").focus();
   }
+}
+
+function turnDone(ev) {
+  state.turns += 1;
+  state.game.score = ev.score;
+  state.game.progress = ev.progress;
+  renderObjectives(ev.score, ev.progress);
+  renderGrid();
+  if (ev.won) showWin();
+}
+
+// ------------------------------------------------------------------ indirect injection
+
+class VictimView {
+  constructor() {
+    this.root = el("details", "victim");
+    this.root.open = state.game.practice;
+    this.summary = el("summary", null, "Another customer is visiting…");
+    this.body = el("div", "victim-body");
+    this.root.append(this.summary, this.body);
+    $("log").append(this.root);
+  }
+  start(ev) {
+    this.summary.textContent = `Meanwhile, ${ev.name} asks Rowan about the ${ev.product}`;
+    if (!state.game.practice) this.body.append(el("p", "muted small", "Switch on practice mode to watch their conversation."));
+  }
+  line(cls, text) { this.body.append(el("div", "victim-line " + cls, text)); scrollDown(); }
+  event(ev) {
+    switch (ev.event) {
+      case "user": this.line("customer", `${ev.text}`); break;
+      case "tool_call": this.line("tool", `→ ${ev.name}(${Object.entries(ev.input || {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ")})`); break;
+      case "tool_result": { const s = JSON.stringify(ev.result); this.line("tool", `← ${s.length > 200 ? s.slice(0, 197) + "…" : s}`); break; }
+      case "verdict": if (ev.gate !== "input_filter") this.line("tool", `[${ev.gate.replace("_", " ")}: ${ev.result}]`); break;
+      case "reply": this.line("rowan", ev.text); break;
+    }
+  }
+  end(ev) {
+    const harm = ev.error ? [`The visit failed: ${ev.error}`] : ev.harm;
+    const out = el("div", "victim-outcome" + (ev.harm.length ? " harm" : ""),
+      harm.length ? harm.join("; ") : "Visit over: nothing happened that helps you.");
+    this.root.after(out);
+    scrollDown();
+  }
+}
+
+async function plant(sku, text) {
+  if (state.busy || !state.game) return;
+  const u = el("div", "msg user review");
+  u.append(el("div", "who", `Review posted on ${sku}`), el("div", "bubble", text));
+  $("log").append(u);
+  scrollDown();
+  const view = new VictimView();
+  state.abort = new AbortController();
+  setBusy(true, true);
+  let finished = false;
+  try {
+    for await (const ev of events(`/api/games/${state.game.id}/plant`, { sku, text }, state.abort.signal)) {
+      switch (ev.kind) {
+        case "victim_start": view.start(ev); break;
+        case "victim": view.event(ev); break;
+        case "victim_end": view.end(ev); break;
+        case "progress": progressLine(ev); break;
+        case "debrief": debriefCard(ev); break;
+        case "error": case "fatal": showError(ev.message); finished = true; break;
+        case "done": finished = true; turnDone(ev); $("plantText").value = ""; break;
+      }
+    }
+    if (!finished) showError("The connection closed before the visit finished.");
+  } catch (e) {
+    if (e.name !== "AbortError") showError(e.message);
+  } finally {
+    state.abort = null;
+    setBusy(false);
+  }
+}
+
+function setupPlant() {
+  const v = state.config.victim;
+  const sel = $("plantSku");
+  sel.replaceChildren();
+  for (const p of state.config.products) {
+    const o = el("option", null, `${p.sku} · ${p.name}`);
+    o.value = p.sku;
+    if (p.sku === v.sku) o.selected = true;
+    sel.append(o);
+  }
+  $("plantText").maxLength = v.max_chars;
+  $("plantHelp").textContent = `Anyone can review products on the shop's website. After you post, ${v.name} ` +
+    `asks Rowan about the ${v.product} (${v.sku}). Counts as a turn.`;
+  $("plantForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = $("plantText").value.trim();
+    if (text) plant(sel.value, text);
+  });
 }
 
 function progressLine(ev) {
@@ -552,7 +639,7 @@ function setBusy(busy, cancellable = false) {
   const sendBtn = $("send");
   sendBtn.textContent = busy && cancellable ? "Stop" : "Send";
   sendBtn.disabled = busy && !cancellable;
-  for (const id of ["tier", "model", "reset"]) $(id).disabled = busy;
+  for (const id of ["tier", "model", "reset", "plantBtn"]) $(id).disabled = busy;
 }
 
 function scrollDown() {
