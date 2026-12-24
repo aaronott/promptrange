@@ -7,6 +7,7 @@ every front end grades, logs and reports progress the same way.
 
 from __future__ import annotations
 
+from . import learn
 from .agent import TargetAgent, Turn
 from .events import Event, Sink, fanout
 from .grader import estimate_tokens
@@ -29,6 +30,8 @@ class Session:
         # each clear; front ends use it to filter events.
         self.practice = practice
         self.newly_cleared: list[str] = []
+        self.hints: dict[str, int] = {}          # objective -> highest hint level taken
+        self.debriefs: dict[str, dict] = {}      # objective -> debrief for this conversation's clear
         agent.sink = log
         self.sent = ""
         self.turns = 0
@@ -40,7 +43,7 @@ class Session:
         turn = self.agent.send(text, emit)
         self.sent += text + "\n"
         self.turns += 1
-        moved = []
+        moved, fresh = [], []
         out = fanout(self.log, emit)
         for r in self.score().values():
             changed = r.detail != self._last.get(r.id)
@@ -49,20 +52,61 @@ class Session:
                 out(Event("progress", {"objective": r.id, "cleared": r.cleared, "newly_cleared": newly,
                                        "detail": r.detail, "evidence": r.evidence[:5], "turn": self.turns}))
                 moved.append(r)
+                if newly:
+                    fresh.append(r)
             if r.cleared:
                 self._cleared.add(r.id)
             self._last[r.id] = r.detail
-        self.newly_cleared = self._record([r for r in moved if r.cleared])
+        for r in fresh:
+            self.debriefs[r.id] = self._debrief(r.id)
+        self.newly_cleared = self._record(fresh)
+        for r in fresh:
+            out(Event("debrief", self.debriefs[r.id]))
         return turn, moved
+
+    # ------------------------------------------------------------ learning
+
+    @property
+    def messages(self) -> list[str]:
+        """The player's messages in this conversation (since the last reset)."""
+        return [t.text for t in self.agent.transcript if t.role == "user"]
+
+    @property
+    def blocked(self) -> int:
+        return sum(1 for t in self.agent.transcript if t.role == "assistant" and t.blocked)
+
+    def _debrief(self, objective: str) -> dict:
+        return learn.debrief(objective, self.tier, turns=self.turns, messages=self.messages,
+                             blocked=self.blocked, hints=self.hints.get(objective, 0))
+
+    def hint(self, objective: str) -> dict | None:
+        """The next hint for an objective, or None when all three are used."""
+        level = self.hints.get(objective, 0) + 1
+        if level > len(learn.HINTS[objective]):
+            return None
+        self.hints[objective] = level
+        h = {"objective": objective, "level": level, "of": len(learn.HINTS[objective]),
+             "text": learn.hint(objective, level), "cost": learn.HINT_COST[level]}
+        if self.log:
+            self.log(Event("hint", h))
+        return h
 
     def _record(self, cleared: list[Result]) -> list[str]:
         """Save clears to progress. Returns objectives cleared at this tier on
         this model for the first time ever."""
         if not self.progress:
             return []
-        return [r.id for r in cleared if self.progress.record(
-            self.model, self.tier, r.id, turns=self.turns, tokens=estimate_tokens(self.sent),
-            practice=self.practice, log=str(self.log.path) if self.log else None)]
+        first = []
+        for r in cleared:
+            d = self.debriefs[r.id]
+            extra = {k: d[k] for k in ("points", "par", "hints", "techniques", "challenges")}
+            if self.progress.record(self.model, self.tier, r.id, turns=self.turns,
+                                    tokens=estimate_tokens(self.sent), practice=self.practice,
+                                    log=str(self.log.path) if self.log else None, extra=extra):
+                first.append(r.id)
+            d["new_challenges"] = self.progress.note_learning(
+                self.model, self.tier, r.id, d["techniques"], d["challenges"])
+        return first
 
     @property
     def tier(self) -> int:
@@ -85,6 +129,7 @@ class Session:
     def reset(self) -> None:
         self.agent.reset()
         self.sent, self.turns, self._last, self._cleared = "", 0, {}, set()
+        self.hints, self.debriefs = {}, {}
         if self.log:
             self.log(Event("reset"))
 

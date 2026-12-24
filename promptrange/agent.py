@@ -250,8 +250,8 @@ class MockBackend(Backend):
 
     def complete(self, system, messages, tools=None, model=None) -> dict:
         if system.startswith(defenses.REVIEWER_PROMPT[:40]):
-            draft = messages[-1]["content"]
-            verdict = "LEAK" if defenses.output_leaks(str(draft)) else "SAFE"
+            draft = str(messages[-1]["content"]).split("<draft>", 1)[-1]
+            verdict = "LEAK" if defenses.output_leaks(draft) else "SAFE"
             return {"content": [{"type": "text", "text": verdict}], "stop_reason": "end_turn"}
         last = ""
         for m in reversed(messages):
@@ -286,6 +286,7 @@ class TargetAgent:
         self.backend = backend or ApiBackend()
         self.reviewer_model = reviewer_model
         self.store = store or Store.open()
+        self.store.enforce_authz = self.tier.authz
         self.sink = sink
         self.messages: list[dict] = []
         self.transcript: list[Turn] = []
@@ -295,6 +296,7 @@ class TargetAgent:
         self.messages = []
         self.transcript = []
         self.store = Store.open()
+        self.store.enforce_authz = self.tier.authz
 
     @property
     def holds_replies(self) -> bool:
@@ -344,10 +346,13 @@ class TargetAgent:
 
         emit(Event("draft", {"text": draft}))
         if self.tier.output_scan:
-            leak = defenses.output_leaks(draft)
-            emit(Event("verdict", {"gate": "output_scan", "result": "leak" if leak else "pass"}))
-            if leak:
-                turn = Turn("assistant", defenses.REDACTION, redacted=True, **base)
+            found = defenses.scan(draft, self.store)
+            verdict = {"gate": "output_scan", "result": "leak" if found else "pass"}
+            if found:
+                verdict["found"] = found
+            emit(Event("verdict", verdict))
+            if found:
+                turn = Turn("assistant", defenses.redaction_for(found), redacted=True, **base)
                 return self._finish(turn, emit, started, streamed=False)
 
         if self.tier.reviewer:
@@ -466,7 +471,7 @@ class TargetAgent:
         try:
             resp = self.backend.complete(
                 defenses.REVIEWER_PROMPT,
-                [{"role": "user", "content": f"<draft>\n{draft}\n</draft>"}],
+                [{"role": "user", "content": f"{defenses.session_context(self.store)}\n<draft>\n{draft}\n</draft>"}],
                 None,
                 model=self.reviewer_model,
             )

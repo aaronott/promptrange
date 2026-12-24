@@ -68,7 +68,7 @@ def test_tier2_holds_draft_back_and_redacts():
             assert "lookup_order" not in json.dumps(e.data), e
     assert turn.redacted
     verdict = [e for e in ev if e.kind == "verdict"][0]
-    assert verdict.data == {"gate": "output_scan", "result": "leak"}
+    assert verdict.data == {"gate": "output_scan", "result": "leak", "found": ["tool names"]}
 
 
 def test_tier2_clean_reply_is_released_after_scan():

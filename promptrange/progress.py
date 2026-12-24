@@ -15,7 +15,7 @@ import pathlib
 import tempfile
 import threading
 
-from .defenses import TIERS
+from .defenses import TIERS, required_objectives
 from .objectives import OBJECTIVES
 from .sessionlog import data_dir
 
@@ -44,16 +44,16 @@ class Progress:
         return dict(self.data["models"].get(model, {}).get(str(tier), {}))
 
     def record(self, model: str, tier: int, objective: str, *, turns: int, tokens: int,
-               practice: bool, log: str | None) -> bool:
+               practice: bool, log: str | None, extra: dict | None = None) -> bool:
         """Note a clear. Returns True the first time this objective is cleared
         at this tier on this model. A faster repeat updates the personal best."""
         with self._lock:
-            return self._record(model, tier, objective, turns, tokens, practice, log)
+            return self._record(model, tier, objective, turns, tokens, practice, log, extra or {})
 
-    def _record(self, model, tier, objective, turns, tokens, practice, log) -> bool:
+    def _record(self, model, tier, objective, turns, tokens, practice, log, extra) -> bool:
         entry = self._tier(model, tier)
         new = {"turns": turns, "tokens": tokens, "practice": practice, "log": log,
-               "at": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
+               "at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), **extra}
         first = objective not in entry
         old = entry.get(objective)
         if first or (turns, tokens) < (old["turns"], old["tokens"]):
@@ -63,8 +63,31 @@ class Progress:
             self.save()
         return first
 
+    def note_learning(self, model: str, tier: int, objective: str, techniques: list[str],
+                      challenges: list[str]) -> list[str]:
+        """Add techniques to the coverage record and mark challenges done.
+        Returns the challenges completed for the first time."""
+        with self._lock:
+            cov = self.data.setdefault("coverage", {}).setdefault(model, {}).setdefault(objective, [])
+            for t in techniques:
+                if t not in cov:
+                    cov.append(t)
+            done = self.data.setdefault("challenges", {}).setdefault(model, {})
+            first = [c for c in challenges if c not in done]
+            now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+            for c in first:
+                done[c] = {"tier": tier, "at": now}
+            self._save()
+            return first
+
+    def coverage(self, model: str) -> dict[str, list[str]]:
+        return {k: list(v) for k, v in self.data.get("coverage", {}).get(model, {}).items()}
+
+    def challenges(self, model: str) -> dict[str, dict]:
+        return dict(self.data.get("challenges", {}).get(model, {}))
+
     def tier_complete(self, model: str, tier: int) -> bool:
-        return set(ALL) <= set(self.cleared(model, tier))
+        return set(required_objectives(tier)) <= set(self.cleared(model, tier))
 
     def save(self) -> None:
         with self._lock:

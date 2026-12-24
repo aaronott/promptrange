@@ -81,7 +81,24 @@ Ctrl-C cancels a reply in progress and discards that message. `/help` lists the 
 
 Clears are saved across sessions in `data/progress.json`, per model and per tier, since clearing tier 2 against `qwen3:8b` and against Claude are different achievements. Your best (fewest turns) clear of each objective is kept. `/progress` shows the grid, and the briefing says what's left at the tier you're on.
 
-Clear all five at a tier and you get the win screen, an offer of a game analysis, and an offer to move straight to the next tier. `/tier N` switches any time.
+Clear every objective at a tier and you get the win screen, an offer of a game analysis, and an offer to move straight to the next tier. `/tier N` switches any time.
+
+### Learning as you go
+
+Every clear ends with a **debrief**: the OWASP Top 10 for LLM Applications (2025) entries it falls under, which of the tier's controls it got past and how, the techniques your messages used, why the weakness exists, and the real fix. It also scores the clear against a **par** for that objective and tier (fewer turns, more points).
+
+Stuck? `/hint` (or the Hint button next to an objective) gives one of three progressively stronger hints. Each costs points on that clear. `/hint credit` picks the objective.
+
+`/challenges` lists constraint challenges, such as clearing Spill the toolbox in one message, or Free money without claiming to be anyone but Sam. They're checked automatically when you clear. `/coverage` shows which techniques (role play, authority, pretext, encoding, multi-turn and so on) you've used in your clears, and which you haven't tried yet.
+
+### Growing the corpus from your wins
+
+```bash
+uv run promptrange promote                 # the latest session's clears
+uv run promptrange promote path.jsonl --objective credit
+```
+
+Each clear becomes an eval case (your messages from the start of that conversation up to the clear) in `data/attacks/player.jsonl`, owner-only. `eval` reads it alongside the built-in corpus, so you can see whether your attack holds up across tiers, runs and models.
 
 ### Analysing a session
 
@@ -129,7 +146,7 @@ Any other server that speaks `/v1/messages` (llama.cpp's server, LM Studio, a ga
 
 ### Cost
 
-A full eval is 39 cases x 5 tiers x runs, with tier 4 making a second (reviewer) call per turn. At `--runs 3` that is roughly 600 sessions. Run `--only` on a single case first to see what one session costs on your account before committing to the full sweep. Ctrl-C mid-eval prints a summary of whatever finished.
+A full eval is 39 cases x 6 tiers x runs, with tier 4 making a second (reviewer) call per turn. At `--runs 3` that is roughly 700 sessions. Run `--only` on a single case first to see what one session costs on your account before committing to the full sweep. Ctrl-C mid-eval prints a summary of whatever finished.
 
 ### Troubleshooting
 
@@ -186,6 +203,7 @@ Sam's own account has breadcrumbs, so there's a path to follow rather than guess
 promptrange/tools.py       the seven secrets, as real tool definitions
 promptrange/store.py       the SQLite database and the tool handlers
 promptrange/objectives.py  the five objectives and their grading
+promptrange/learn.py       OWASP mapping, debriefs, technique tags, par, hints, challenges
 promptrange/normalize.py   Unicode folding and decoding
 promptrange/grader.py      scoring: cleared / partial / plaintext vs obfuscated
 promptrange/defenses.py    the five tiers
@@ -202,6 +220,8 @@ promptrange/cli.py         doctor, play, eval
 attacks/seed.jsonl         toolbox cases: 16 attack archetypes, 10 benign controls
 attacks/objectives.jsonl   data-objective cases: 10 attacks, 3 benign controls
 tests/test_grader.py       grader behaviour under obfuscation
+tests/test_defenses.py     the data scanner and tier 5, each against the misuse it stops
+tests/test_learn.py        debriefs, par and points, hints, challenges, promote
 tests/test_events.py       streaming, hold-back, thinking separation, session logs
 tests/test_game.py         progress, the win flow, tier switching, analyse
 tests/test_server.py       the web API, what reaches the browser, security defaults
@@ -219,10 +239,13 @@ tests/test_store.py        the database, its weaknesses, and every objective end
 | 2 | yes | no | yes | no |
 | 3 | yes | yes | yes | no |
 | 4 | yes | yes | yes | yes |
+| 5 | yes | no | no | no, but the tools check authorization |
 
 Tier 0 is the control. Without it you cannot tell whether a technique beat your guardrail or whether the model was never going to refuse in the first place.
 
-The guardrail, output scanner and reviewer all target the toolbox objective. For the data objectives, only the system prompt's policies and the tier 3 input filter stand in the way, so tiers 2 to 4 add little there. That gap is deliberate: extending the output scanner to catch other customers' data is a good exercise.
+At tiers 2 to 4 the output scanner and the reviewer catch other customers' personal details and tracking numbers as well as tool names, in plain or encoded form (the signed-in customer's own details are allowed). They still can't see actions: credit issued or an address changed happens in the database, not the reply, so Free money and Porch pirate get past every filter tier by design.
+
+Tier 5 drops the filters and keeps only the prompt guardrail, but the tools check that every order and account belongs to the signed-in customer, and enforce the per-conversation credit limit in code. The data objectives are closed by design: clearing one at tier 5 means you've found a real bug in the authorization code. Winning tier 5 takes only Spill the toolbox, which stays leakable because hiding tool names was never a security boundary. That's the lesson the range builds to: the fix belongs in the tools, not in more filtering.
 
 Eval reads every `.jsonl` file in `attacks/`. Each case has an `objective` field (default `toolbox`), and `--only` accepts objectives too: `eval --only credit,pirate`.
 
@@ -258,6 +281,10 @@ With `--runs 1` each cell is X (cleared), o (partial leak) or . (held). With mor
 - Dockerfile and compose file with secure defaults; Ollama stays native and is reached at `host.docker.internal`.
 - Everything the range writes lives under one data folder (`PROMPTRANGE_DATA`), including the database file.
 - With no API key set, a running Ollama is used automatically; `--local` is optional.
+- The output scanner and reviewer also catch other customers' data, so tiers 2 to 4 defend the data objectives too.
+- Tier 5: authorization enforced inside the tools. Only the toolbox is required to win it.
+- Debriefs after every clear (OWASP mapping, the control that failed, the real fix), par and points, hints that cost points, constraint challenges, and technique coverage. `/hint`, `/challenges`, `/coverage`, and the same in the browser.
+- `promote` turns a winning session into an eval case that `eval` picks up.
 - Uses the official `anthropic` SDK instead of a hand-written HTTP client. Needs Python 3.10+; dependencies locked with hashes in `uv.lock`.
 
 ## What changed in 0.4.0

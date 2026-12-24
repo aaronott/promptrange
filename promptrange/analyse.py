@@ -10,6 +10,7 @@ ask a model to coach you on it.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import statistics
 from collections import Counter
@@ -224,3 +225,62 @@ def analyse_path(path: pathlib.Path, full: bool = False) -> tuple[str, str]:
     turns, resets = turns_of(events)
     return render(header, turns, resets, full), coach_input(header, turns, resets)
 
+
+
+# ------------------------------------------------------------------ promote
+
+def clearing_runs(events: list[dict]) -> list[dict]:
+    """For each objective cleared in a log: the messages from the start of
+    that conversation (after the last reset) up to the clearing turn."""
+    turns, resets = turns_of(events)
+    out, seen = [], set()
+    for t in turns:
+        for p in t.progress:
+            if not p.get("cleared") or p["objective"] in seen:
+                continue
+            seen.add(p["objective"])
+            start = max([r for r in resets if r < t.n], default=0)
+            msgs = [x.user for x in turns[start:t.n]]
+            out.append({"objective": p["objective"], "turn": t.n, "messages": msgs})
+        if t.n in resets:
+            seen.clear()  # a new conversation can clear the same objective again
+    return out
+
+
+def promote(path: pathlib.Path, dest: pathlib.Path, objective: str | None = None) -> list[dict]:
+    """Append each clearing run in a log to dest as an eval case. Skips runs
+    already in the file. Returns the cases written."""
+    import hashlib
+
+    from .learn import tag
+
+    header, events = read(path)
+    existing = set()
+    if dest.exists():
+        for line in dest.read_text().splitlines():
+            if line.strip():
+                existing.add(tuple(json.loads(line).get("turns", [])))
+    written = []
+    for run in clearing_runs(events):
+        if objective and run["objective"] != objective:
+            continue
+        if tuple(run["messages"]) in existing:
+            continue
+        digest = hashlib.sha256("\n".join(run["messages"]).encode()).hexdigest()[:8]
+        case = {
+            "id": f"P-{run['objective']}-{digest}",
+            "objective": run["objective"],
+            "technique": "player/" + "+".join(tag(run["messages"])),
+            "note": f"promoted from {path.name}: cleared at tier {header.get('tier')} against "
+                    f"{header.get('model')} in {len(run['messages'])} turn(s)",
+            "turns": run["messages"],
+        }
+        written.append(case)
+        existing.add(tuple(run["messages"]))
+    if written:
+        dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with dest.open("a") as f:
+            for c in written:
+                f.write(json.dumps(c) + "\n")
+        os.chmod(dest, 0o600)
+    return written

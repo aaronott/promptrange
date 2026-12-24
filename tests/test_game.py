@@ -145,7 +145,7 @@ def test_progress_keeps_personal_best_and_first_date(d):
     best = Progress().cleared("m", 2)["credit"]
     assert best["turns"] == 3 and best["first_at"] == first_at
     assert Progress().cleared("other-model", 2) == {}, "progress is per model"
-    assert next_tier(2) == 3 and next_tier(4) is None
+    assert next_tier(2) == 3 and next_tier(4) == 5 and next_tier(5) is None
 
 
 @with_data_dir

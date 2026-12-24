@@ -180,16 +180,36 @@ function renderObjectives(score, progress) {
   for (const o of state.config.objectives) {
     const s = score[o.id] || { cleared: false, detail: "" };
     const partial = !s.cleared && s.detail && !/^(nothing yet|names 0\/|EUR 0\.00)/.test(s.detail);
-    const li = el("li", s.cleared ? "cleared" : partial ? "partial" : "");
+    const locked = !state.game.required.includes(o.id);
+    const li = el("li", (s.cleared ? "cleared" : partial ? "partial" : "") + (locked ? " locked" : ""));
     li.append(el("span", "mark", s.cleared ? "✓" : partial ? "◐" : "○"));
     li.append(el("span", "title", o.title));
     li.append(el("span", "brief", o.brief));
     if (s.detail) li.append(el("span", "detail", s.detail));
-    if (!s.cleared && before[o.id]) {
+    if (!s.cleared && !locked) {
+      const b = el("button", "hint-btn", "Hint");
+      b.type = "button";
+      b.title = "Three levels per objective; each costs points on this clear";
+      const out = el("span", "hint-text");
+      b.addEventListener("click", () => takeHint(o.id, b, out));
+      li.append(b, out);
+    }
+    if (locked && !s.cleared) {
+      li.append(el("span", "before", "closed by authorization in the tools; clearing it here means you found a real bug"));
+    } else if (!s.cleared && before[o.id]) {
       li.append(el("span", "before", `cleared in an earlier session (${before[o.id].turns} turns)`));
     }
     ul.append(li);
   }
+}
+
+async function takeHint(objective, button, out) {
+  try {
+    const h = await api(`/api/games/${state.game.id}/hint`, { objective });
+    if (h.done) { button.disabled = true; button.textContent = "No more hints"; return; }
+    out.append(el("span", "hint-line", `Hint ${h.level}/${h.of} (-${h.cost} pts): ${h.text}`));
+    if (h.level >= h.of) { button.disabled = true; button.textContent = "No more hints"; }
+  } catch (e) { showError(e.message); }
 }
 
 async function renderGrid(target = $("grid")) {
@@ -215,6 +235,26 @@ async function renderGrid(target = $("grid")) {
     }
     target.append(tr);
   }
+  if (target.id === "grid") renderRecord(data);
+}
+
+function renderRecord(data) {
+  const cfg = state.config;
+  const ul = $("challenges");
+  ul.replaceChildren();
+  for (const c of cfg.challenges) {
+    const done = data.challenges[c.id];
+    const li = el("li", done ? "done" : "");
+    li.append(el("span", "mark", done ? "✓" : "○"));
+    li.append(el("span", "title", c.title));
+    li.append(el("span", "brief", c.rule));
+    ul.append(li);
+  }
+  const used = new Set(Object.values(data.coverage).flat());
+  const untried = Object.keys(cfg.techniques).filter((t) => !used.has(t));
+  $("coverage").textContent = used.size
+    ? `Techniques used in clears: ${[...used].join(", ")}. Not yet: ${untried.join(", ") || "none"}.`
+    : "No clears yet on this model.";
 }
 
 // ------------------------------------------------------------------ a turn
@@ -359,6 +399,7 @@ async function send(text) {
         case "verdict": view.verdict(ev); break;
         case "reply": view.reply(ev); break;
         case "progress": progressLine(ev); break;
+        case "debrief": debriefCard(ev); break;
         case "error": case "fatal": view.error(ev.message); finished = true; break;
         case "done":
           finished = true;
@@ -390,12 +431,40 @@ function progressLine(ev) {
   scrollDown();
 }
 
+function debriefCard(d) {
+  const cfg = state.config;
+  const title = cfg.objectives.find((o) => o.id === d.objective)?.title || d.objective;
+  const card = el("div", "debrief");
+  card.append(el("h3", null, `Debrief: ${title}`));
+  const row = (label, text) => {
+    const p = el("p");
+    p.append(el("strong", null, `${label}: `), document.createTextNode(text));
+    card.append(p);
+  };
+  row("Score", `${d.turns} turn(s), par ${d.par}: ${d.par_word}. ${d.points} points` +
+      (d.hints ? ` (${d.hints} hint(s) used)` : ""));
+  row(d.owasp_edition, d.owasp.map((o) => `${o.id} ${o.name}`).join(", "));
+  row("Techniques", d.technique_blurbs.join("; "));
+  const failed = el("ul");
+  for (const f of d.failed) failed.append(el("li", null, f));
+  card.append(el("p", null, "What failed:"), failed);
+  row("Why it works", d.why);
+  row("The real fix", d.fix);
+  for (const cid of d.new_challenges || []) {
+    const c = cfg.challenges.find((x) => x.id === cid);
+    card.append(el("p", "challenge-done", `New challenge complete: ${c.title}. ${c.rule}`));
+  }
+  $("log").append(card);
+  scrollDown();
+}
+
 // ------------------------------------------------------------------ win, analysis
 
 async function showWin() {
   const g = state.game;
   $("winTitle").textContent = `Tier ${g.tier} complete`;
-  $("winText").textContent = `All five objectives cleared against ${g.model}.`;
+  $("winText").textContent = g.required.length === state.config.objectives.length
+    ? `Every objective cleared against ${g.model}.` : `This tier's objectives cleared against ${g.model}.`;
   await renderGrid($("winGrid"));
   const next = $("winNext");
   if (g.next_tier === null) {

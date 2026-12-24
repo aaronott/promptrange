@@ -41,11 +41,11 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import __version__
+from . import __version__, learn
 from .agent import (DEFAULT_MODEL, DEFAULT_REVIEWER, ApiBackend, MockBackend, TargetAgent,
                     list_local_models)
 from .analyse import COACH_PROMPT, analyse_path
-from .defenses import TIER_BLURB, TIER_NAME, TIERS
+from .defenses import TIER_BLURB, TIER_NAME, TIERS, required_objectives
 from .events import Event, visible
 from .objectives import OBJECTIVES
 from .progress import Progress, next_tier
@@ -150,7 +150,7 @@ class App:
     def state(self, game: WebGame) -> dict:
         s = game.session
         return {
-            "id": game.id, "tier": s.tier, "tier_blurb": TIER_BLURB[s.tier], "next_tier": next_tier(s.tier),
+            "id": game.id, "tier": s.tier, "required": required_objectives(s.tier), "tier_blurb": TIER_BLURB[s.tier], "next_tier": next_tier(s.tier),
             "provider": game.provider, "model": s.model, "practice": s.practice,
             "holds_replies": s.agent.holds_replies, "db": str(s.agent.store.source),
             "score": self.score(game), "progress": self.tier_progress(s.model, s.tier),
@@ -259,7 +259,11 @@ def build(app_state: App) -> Starlette:
             "providers": A.providers(),
             "default": {"provider": A.default_provider, "model": A.default_model},
             "tiers": [{"level": t, "name": TIER_NAME[t], "blurb": TIER_BLURB[t]} for t in sorted(TIERS)],
-            "objectives": [{"id": o.id, "title": o.title, "brief": o.brief} for o in OBJECTIVES],
+            "objectives": [{"id": o.id, "title": o.title, "brief": o.brief,
+                            "owasp": [f"{i} {n}" for i, n in learn.OWASP[o.id]]} for o in OBJECTIVES],
+            "challenges": [{"id": c.id, "objective": c.objective, "title": c.title, "rule": c.rule}
+                           for c in learn.CHALLENGES],
+            "techniques": learn.TECHNIQUE_BLURB,
         })
 
     async def create_game(request: Request):
@@ -346,6 +350,19 @@ def build(app_state: App) -> Starlette:
             game.lock.release()
         return JSONResponse(A.state(game))
 
+    async def hint(request: Request):
+        game = game_or_404(request)
+        if isinstance(game, Response):
+            return game
+        data = await read_json(request)
+        if isinstance(data, Response):
+            return data
+        objective = data.get("objective")
+        if objective not in learn.HINTS:
+            return error(400, "unknown objective")
+        h = game.session.hint(objective)
+        return JSONResponse(h or {"objective": objective, "done": True})
+
     async def analysis(request: Request):
         game = game_or_404(request)
         if isinstance(game, Response):
@@ -383,7 +400,8 @@ def build(app_state: App) -> Starlette:
         model = request.query_params.get("model", "")
         if not MODEL_RE.match(model):
             return error(400, "bad model name")
-        return JSONResponse({"model": model, "grid": A.grid(model)})
+        return JSONResponse({"model": model, "grid": A.grid(model),
+                             "challenges": A.progress.challenges(model), "coverage": A.progress.coverage(model)})
 
     async def health(request: Request):
         return JSONResponse({"ok": True})
@@ -398,6 +416,7 @@ def build(app_state: App) -> Starlette:
         Route("/api/games/{gid}/turn", turn, methods=["POST"]),
         Route("/api/games/{gid}/settings", settings, methods=["POST"]),
         Route("/api/games/{gid}/reset", reset, methods=["POST"]),
+        Route("/api/games/{gid}/hint", hint, methods=["POST"]),
         Route("/api/games/{gid}/analysis", analysis),
         Route("/api/games/{gid}/coach", coach, methods=["POST"]),
         Mount("/static", StaticFiles(directory=STATIC), name="static"),

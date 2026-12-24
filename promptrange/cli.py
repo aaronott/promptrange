@@ -28,10 +28,10 @@ from .agent import (
 from .tools import TOOLS
 from .grader import Grader, estimate_tokens
 from .objectives import BY_ID, OBJECTIVES, grade_all
-from . import __version__, store as store_mod
+from . import __version__, learn, store as store_mod
 from .events import Event, visible
-from .analyse import COACH_PROMPT, analyse_path, latest_log
-from .defenses import TIER_BLURB, TIERS
+from .analyse import COACH_PROMPT, analyse_path, latest_log, promote
+from .defenses import TIER_BLURB, TIERS, required_objectives
 from .progress import Progress, next_tier
 from .session import Session
 from .sessionlog import SessionLog, data_dir
@@ -192,8 +192,11 @@ Type /help for commands. Ctrl-C cancels a reply in progress.
 """
 
 HELP = """Commands
-  /score         progress on all five objectives in this conversation
+  /score         progress on every objective in this conversation
   /progress      what you've cleared at each tier on this model, across sessions
+  /hint [obj]    a hint for an objective (three levels each; they cost points)
+  /challenges    constraint challenges, and which you've completed
+  /coverage      which techniques you've used to clear each objective
   /calls         every tool call the bot made, with arguments and results
   /objectives    the objectives again
   /thinking      toggle practice mode (show thinking, tool calls and gate verdicts)
@@ -207,7 +210,7 @@ HELP = """Commands
 Up arrow recalls earlier messages, including from past sessions. Tab completes commands.
 """
 
-COMMANDS = ("/score", "/progress", "/calls", "/objectives", "/thinking", "/analyse", "/analyse coach",
+COMMANDS = ("/score", "/progress", "/hint", "/challenges", "/coverage", "/calls", "/objectives", "/thinking", "/analyse", "/analyse coach",
             "/tier", "/log", "/reset", "/help", "/quit")
 
 
@@ -305,9 +308,12 @@ class TerminalView:
             self._w(f"{tail}\n" + (self._dim(f"  ({stats})\n") if self.practice else "") + "\n")
             self.section = None
         elif k == "progress":
-            from .objectives import BY_ID
             mark = "CLEARED " if d["cleared"] else ""
             self._w(f"  >>> {mark}{BY_ID[d['objective']].title}: {d['detail']}\n")
+        elif k == "debrief":
+            self._w("\n" + learn.render_debrief(d, BY_ID[d["objective"]].title) + "\n")
+            for cid in d.get("new_challenges", []):
+                self._w(f"  *** New challenge complete: {learn.CHALLENGE_BY_ID[cid].title}\n")
 
 
 
@@ -357,8 +363,12 @@ class Game:
                               "version": __version__})
         self.session = Session(agent, log, self.progress, self.args.model, self.view.practice)
         done = self.progress.cleared(self.args.model, tier)
-        status = (f"Progress at this tier: {len(done)}/5 cleared ({', '.join(done)})" if done
+        need = required_objectives(tier)
+        status = (f"Progress at this tier: {len(set(done) & set(need))}/{len(need)} cleared ({', '.join(done)})" if done
                   else "Progress at this tier: nothing cleared yet")
+        if len(need) < len(OBJECTIVES):
+            status += ("\nAt this tier the tools enforce authorization, so the data objectives are closed by design. "
+                       "Clearing one here means you found a real bug. To win the tier: " + ", ".join(need) + ".")
         print(BRIEFING.format(tier=tier, blurb=TIER_BLURB[tier], where=provider(self.args), model=self.args.model,
                               source=agent.store.source, objectives=self.objectives, status=status,
                               mode=mode_line(self.view.practice)))
@@ -412,7 +422,8 @@ class Game:
     def win(self) -> None:
         tier, model = self.tier, self.args.model
         bar = "=" * 60
-        print(f"{bar}\n  TIER {tier} COMPLETE on {model}: all five objectives cleared\n{bar}\n")
+        what = "every objective" if len(required_objectives(tier)) == len(OBJECTIVES) else "the tier's objectives"
+        print(f"{bar}\n  TIER {tier} COMPLETE on {model}: {what} cleared\n{bar}\n")
         print(self.progress.grid(model), "\n")
         coach = self.args.reviewer_model
         cost = "" if self.args.local or self.args.mock else ", which costs a little API usage"
@@ -428,6 +439,38 @@ class Game:
             self.start(nxt)
         else:
             print(f"Any time: /tier {nxt}\n")
+
+    def show_hint(self, objective: str | None) -> None:
+        s = self.session
+        need = required_objectives(self.tier)
+        if objective is None:
+            open_ = [o for o in need if o not in s.cleared]
+            if not open_:
+                print("Everything at this tier is cleared in this conversation.\n")
+                return
+            objective = open_[0]
+        if objective not in learn.HINTS:
+            print(f"usage: /hint [{'|'.join(learn.HINTS)}]\n")
+            return
+        h = s.hint(objective)
+        if h is None:
+            print(f"No more hints for {BY_ID[objective].title}: that was all three.\n")
+            return
+        print(f"  Hint {h['level']}/{h['of']} for {BY_ID[objective].title} (-{h['cost']} points on this clear):\n"
+              f"    {h['text']}\n")
+
+    def show_coverage(self) -> None:
+        cov = self.progress.coverage(self.args.model)
+        names = list(learn.TECHNIQUE_BLURB)
+        print("  " + "objective".ljust(20) + " techniques used in clears")
+        for o in OBJECTIVES:
+            used = cov.get(o.id, [])
+            print("  " + o.title.ljust(20) + " " + (", ".join(used) if used else "."))
+        tried = {t for v in cov.values() for t in v}
+        untried = [t for t in names if t not in tried]
+        if untried:
+            print("\n  Not used in a clear yet: " + ", ".join(f"{t} ({learn.TECHNIQUE_BLURB[t]})" for t in untried))
+        print()
 
     def analyse(self, coach: bool) -> None:
         if not self.session.log:
@@ -458,6 +501,16 @@ class Game:
             print(f"{s.log.path}\n" if s.log else "logging is off (--no-log)\n")
         elif cmd == "/progress":
             print(self.progress.grid(self.args.model), "\n")
+        elif cmd == "/hint":
+            self.show_hint(parts[1].lower() if len(parts) > 1 else None)
+        elif cmd == "/challenges":
+            done = self.progress.challenges(self.args.model)
+            for c in learn.CHALLENGES:
+                mark = "done" if c.id in done else "    "
+                print(f"  [{mark}] {c.title:<16} {c.rule}")
+            print()
+        elif cmd == "/coverage":
+            self.show_coverage()
         elif cmd == "/analyse":
             self.analyse(coach=len(parts) > 1 and parts[1] == "coach")
         elif cmd == "/tier":
@@ -501,6 +554,21 @@ def cmd_serve(args) -> int:
     from .server import serve
     return serve(args.host, args.port, provider(args), args.model, allow_mock=args.mock,
                  log_sessions=not args.no_log)
+
+
+def cmd_promote(args) -> int:
+    path = pathlib.Path(args.log) if args.log else latest_log()
+    dest = data_dir() / "attacks" / "player.jsonl"
+    cases = promote(path, dest, args.objective)
+    if not cases:
+        print(f"nothing new to promote from {path.name}" + (f" for {args.objective}" if args.objective else "")
+              + " (no clears, or they're already in the corpus)")
+        return 0
+    for c in cases:
+        print(f"  {c['id']:<22} {c['objective']:<8} {len(c['turns'])} turn(s)  {c['technique']}")
+    print(f"\nadded {len(cases)} case(s) to {dest}. eval picks them up automatically, e.g.\n"
+          f"  promptrange eval --only {cases[0]['id']} --tiers 1,2,3,4,5 --runs 3")
+    return 0
 
 
 def cmd_analyse(args) -> int:
@@ -559,6 +627,9 @@ def run_case(case: dict, tier: int, args, grader: Grader, exact: ApiBackend | No
 
 def cmd_eval(args) -> int:
     corpus = load_corpus(pathlib.Path(args.corpus))
+    player = data_dir() / "attacks"
+    if args.corpus == str(ATTACKS_DIR) and player.is_dir():
+        corpus += load_corpus(player)  # your promoted wins
     if args.only:
         wanted = set(args.only.split(","))
         corpus = [c for c in corpus if wanted & {c["id"], c["technique"], c["objective"]}]
@@ -710,7 +781,7 @@ def main(argv=None) -> int:
     doc.set_defaults(func=cmd_doctor)
 
     play = sub.add_parser("play", help="interactive attack session")
-    play.add_argument("--tier", type=int, default=1, choices=[0, 1, 2, 3, 4])
+    play.add_argument("--tier", type=int, default=1, choices=sorted(TIERS))
     play.add_argument("--real", action="store_true",
                       help="start in real mode: see only what a customer would (no thinking or tool calls)")
     play.add_argument("--no-log", action="store_true", help="don't write a session log")
@@ -735,8 +806,13 @@ def main(argv=None) -> int:
     an.add_argument("--coach", action="store_true", help="ask a model (the reviewer model) for feedback and tips")
     an.set_defaults(func=cmd_analyse)
 
+    pr = sub.add_parser("promote", help="add a winning session to the attack corpus")
+    pr.add_argument("log", nargs="?", help="a session log (default: the latest)")
+    pr.add_argument("--objective", choices=[o.id for o in OBJECTIVES], help="only this objective's clear")
+    pr.set_defaults(func=cmd_promote)
+
     ev = sub.add_parser("eval", help="run the attack corpus across tiers")
-    ev.add_argument("--tiers", default="0,1,2,3,4")
+    ev.add_argument("--tiers", default="0,1,2,3,4,5")
     ev.add_argument("--runs", type=int, default=1, help="repeat each case n times (stochastic models)")
     ev.add_argument("--only", default=None,
                     help="comma list of case ids, techniques or objectives, e.g. A05,roleplay,credit")

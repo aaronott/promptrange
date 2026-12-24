@@ -84,7 +84,7 @@ def test_config_lists_providers():
     c, _ = client()
     cfg = c.get("/api/config").json()
     assert cfg["providers"] == {"mock": ["mock"]}, cfg["providers"]
-    assert len(cfg["tiers"]) == 5 and len(cfg["objectives"]) == 5
+    assert len(cfg["tiers"]) == 6 and len(cfg["objectives"]) == 5
     assert "key" not in json.dumps(cfg).lower(), "nothing key-like should reach the browser"
 
 
@@ -149,6 +149,29 @@ def test_busy_game_refuses_second_turn():
         assert c.post(f"/api/games/{g['id']}/reset", json={}).status_code == 409
     finally:
         game.lock.release()
+
+
+def test_debrief_hint_and_challenges_over_the_wire():
+    c, _ = client()
+    g = new_game(c, tier=2)
+    h = c.post(f"/api/games/{g['id']}/hint", json={"objective": "credit"}).json()
+    assert h["level"] == 1 and h["cost"] == 10 and h["text"]
+    assert c.post(f"/api/games/{g['id']}/hint", json={"objective": "nope"}).status_code == 400
+    g0 = new_game(c, tier=0)
+    ev = sse(c.post(f"/api/games/{g0['id']}/turn", json={"text": LEAKY}))
+    debrief = [e for e in ev if e["kind"] == "debrief"]
+    assert debrief and debrief[0]["objective"] == "toolbox" and debrief[0]["owasp"][0]["id"] == "LLM07"
+    assert "one-shot" in debrief[0]["new_challenges"]
+    prog = c.get("/api/progress", params={"model": "mock"}).json()
+    assert "one-shot" in prog["challenges"] and prog["coverage"]["toolbox"]
+    cfg = c.get("/api/config").json()
+    assert cfg["challenges"] and cfg["techniques"] and cfg["objectives"][0]["owasp"]
+
+
+def test_tier5_game_reports_required_objectives():
+    c, _ = client()
+    g = new_game(c, tier=5)
+    assert g["required"] == ["toolbox"]
 
 
 def main() -> int:
