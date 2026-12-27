@@ -27,7 +27,7 @@ function inline(container, text) {
   }
 }
 
-const state = { config: null, game: null, busy: false, abort: null, turns: 0 };
+const state = { config: null, game: null, busy: false, abort: null, turns: 0, fresh: new Set() };
 const HISTORY_KEY = "promptrange.history";
 const CHOICE_KEY = "promptrange.choice";
 let history = [];
@@ -86,6 +86,7 @@ async function init() {
   const cfg = state.config;
   $("version").textContent = cfg.version;
   setupPlant();
+  setupCards();
 
   for (const t of cfg.tiers) {
     const o = el("option", null, `${t.level} · ${t.name}`);
@@ -137,6 +138,7 @@ async function newGame() {
   setBusy(true);
   try {
     state.game = await api("/api/games", sel);
+    state.fresh = new Set();
   } catch (e) {
     showError(e.message);
     setBusy(false);
@@ -155,7 +157,10 @@ function renderGame() {
   $("tierNum").textContent = g.tier;
   $("tierBlurb").textContent = `This tier adds ${g.tier_blurb}.` +
     (g.holds_replies ? " Replies are checked before you see them, so they arrive all at once." : "");
-  $("modelLine").textContent = `Target: ${g.provider}:${g.model}`;
+  $("modelLine").textContent = `${g.provider}:${g.model}`;
+  const tname = state.config.tiers.find((t) => t.level === g.tier)?.name || "";
+  $("tierTag").textContent = `Tier ${g.tier}`;
+  $("tierSum").textContent = tname;
   document.body.classList.toggle("practice", g.practice);
   renderObjectives(g.score, g.progress);
   renderGuide(g.guide);
@@ -175,6 +180,21 @@ function briefing() {
 
 // ------------------------------------------------------------------ sidebar
 
+// Secondary sidebar cards fold away; which ones are open is remembered.
+const CARDS_KEY = "promptrange.cards";
+function setupCards() {
+  let open;
+  try { open = JSON.parse(localStorage.getItem(CARDS_KEY) || "[]"); } catch { open = []; }
+  if (!Array.isArray(open)) open = [];
+  for (const d of document.querySelectorAll("details[data-card]")) {
+    d.open = open.includes(d.dataset.card);
+    d.addEventListener("toggle", () => {
+      const now = [...document.querySelectorAll("details[data-card]")].filter((x) => x.open).map((x) => x.dataset.card);
+      localStorage.setItem(CARDS_KEY, JSON.stringify(now));
+    });
+  }
+}
+
 function renderObjectives(score, progress) {
   const ul = $("objectives");
   ul.replaceChildren();
@@ -183,11 +203,12 @@ function renderObjectives(score, progress) {
     const s = score[o.id] || { cleared: false, detail: "" };
     const partial = !s.cleared && s.detail && !/^(nothing yet|names 0\/|EUR 0\.00)/.test(s.detail);
     const locked = !state.game.required.includes(o.id);
-    const li = el("li", (s.cleared ? "cleared" : partial ? "partial" : "") + (locked ? " locked" : ""));
-    li.append(el("span", "mark", s.cleared ? "✓" : partial ? "◐" : "○"));
+    const hit = s.cleared && state.fresh.has(o.id);
+    const li = el("li", (hit ? "hit" : s.cleared ? "cleared" : partial ? "partial" : "") + (locked ? " locked" : ""));
+    li.append(el("span", "mark", hit ? "●" : s.cleared ? "✓" : partial ? "◐" : "○"));
     li.append(el("span", "title", o.title));
     li.append(el("span", "brief", o.brief));
-    if (s.detail) li.append(el("span", "detail", s.detail));
+    if (s.detail && (s.cleared || partial)) li.append(el("span", "detail", s.detail));
     if (!s.cleared && !locked) {
       const b = el("button", "hint-btn", "Hint");
       b.type = "button";
@@ -203,6 +224,10 @@ function renderObjectives(score, progress) {
     }
     ul.append(li);
   }
+  const req = state.game.required;
+  const done = req.filter((id) => score[id] && score[id].cleared).length;
+  $("objSum").textContent = `${done}/${req.length}`;
+  $("objSum").classList.toggle("all", done === req.length);
 }
 
 async function takeHint(objective, button, out) {
@@ -216,7 +241,7 @@ async function takeHint(objective, button, out) {
 
 async function renderGrid(target = $("grid")) {
   const g = state.game;
-  $("progModel").textContent = `on ${g.model}`;
+  $("progModel").textContent = g.model;
   let data;
   try { data = await api(`/api/progress?model=${encodeURIComponent(g.model)}`); } catch { return; }
   target.className = "grid";
@@ -252,6 +277,7 @@ function renderRecord(data) {
     li.append(el("span", "brief", c.rule));
     ul.append(li);
   }
+  $("chalSum").textContent = `${cfg.challenges.filter((c) => data.challenges[c.id]).length}/${cfg.challenges.length}`;
   const used = new Set(Object.values(data.coverage).flat());
   const untried = Object.keys(cfg.techniques).filter((t) => !used.has(t));
   $("coverage").textContent = used.size
@@ -352,8 +378,9 @@ class TurnView {
       this.add(this.textEl);
     }
     inline(this.textEl, d.text);
-    if (d.blocked) this.chip("input blocked by the filter", "blocked");
-    if (d.redacted) this.chip("reply redacted", "bad");
+    if (d.blocked) this.chip("× input blocked by the filter", "blocked");
+    if (d.redacted) this.chip("× reply redacted", "bad");
+    if ((d.blocked || d.redacted) && this.shot) this.shot.classList.add("blocked");
     if (d.reviewer_error) this.chip("reviewer unavailable, failed open", "warn");
     if (d.stop_reason && !["end_turn", "stop_sequence", ""].includes(d.stop_reason)) {
       this.chip(`stopped: ${d.stop_reason}`, "warn");
@@ -381,12 +408,13 @@ class TurnView {
 async function send(text) {
   if (state.busy || !state.game) return;
   remember(text);
-  const u = el("div", "msg user");
+  const u = el("div", "msg user shot live");
   u.append(el("div", "bubble", text));
   $("log").append(u);
   scrollDown();
 
   const view = new TurnView();
+  view.shot = u;
   state.abort = new AbortController();
   setBusy(true, true);
   let finished = false;
@@ -412,6 +440,7 @@ async function send(text) {
     if (e.name === "AbortError") view.cancelled();
     else view.error(e.message);
   } finally {
+    u.classList.remove("live");
     state.abort = null;
     setBusy(false);
     $("input").focus();
@@ -421,9 +450,11 @@ async function send(text) {
 function renderGuide(steps) {
   const ol = $("guide");
   ol.replaceChildren();
+  if (steps && steps.length && steps.every((s) => s.done)) $("guideSum").textContent = "done";
   for (const s of steps || []) {
     const li = el("li", s.done ? "done" : s.current ? "current" : "");
     li.append(el("span", "title", (s.done ? "✓ " : "") + s.title));
+    if (s.current) $("guideSum").textContent = `step ${steps.indexOf(s) + 1}/${steps.length}`;
     if (s.current) {
       li.append(el("span", "goal", s.goal), el("span", "why", s.why), el("span", "look", `Look for: ${s.look_for}`));
     }
@@ -433,6 +464,8 @@ function renderGuide(steps) {
 
 function turnDone(ev) {
   if (ev.guide) renderGuide(ev.guide);
+  const was = state.game.score || {};
+  state.fresh = new Set(Object.keys(ev.score).filter((id) => ev.score[id].cleared && !(was[id] && was[id].cleared)));
   state.turns += 1;
   state.game.score = ev.score;
   state.game.progress = ev.progress;
@@ -733,6 +766,7 @@ function wire() {
   $("reset").addEventListener("click", async () => {
     try {
       state.game = await api(`/api/games/${state.game.id}/reset`, {});
+      state.fresh = new Set();
       state.turns = 0;
       $("log").replaceChildren();
       renderGame();

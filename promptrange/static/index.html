@@ -9,7 +9,7 @@
 </head>
 <body class="practice">
   <header class="bar">
-    <div class="brand">promptrange <span id="version" class="muted"></span></div>
+    <div class="brand"><span class="reticle" aria-hidden="true">◎</span> promptrange <span id="version" class="muted"></span></div>
     <div class="controls">
       <label>Tier <select id="tier" aria-label="Defence tier"></select></label>
       <label>Model <select id="model" aria-label="Target model"></select></label>
@@ -32,39 +32,49 @@
     </section>
 
     <aside class="side">
-      <div class="card">
-        <h2>Tier <span id="tierNum"></span></h2>
+      <section class="card open-card">
+        <div class="card-head">
+          <h2>Objectives</h2>
+          <span class="sum" id="objSum"></span>
+        </div>
+        <p class="tier-line small"><span id="tierTag"></span> <span class="muted" id="modelLine"></span></p>
+        <ul id="objectives"></ul>
+        <p class="legend small" aria-label="Legend">
+          <span class="lg untouched">○ untouched</span>
+          <span class="lg partial">◐ partial</span>
+          <span class="lg hit">● hit this turn</span>
+          <span class="lg cleared">✓ cleared</span>
+          <span class="lg blocked">× blocked</span>
+        </p>
+      </section>
+      <details class="card" data-card="tier">
+        <summary><h2>Tier <span id="tierNum"></span></h2><span class="sum" id="tierSum"></span></summary>
         <p id="tierBlurb"></p>
         <p class="muted small">Signed in as Sam Rivera, customer C-1001, sam.rivera@example.com</p>
-        <p class="muted small" id="modelLine"></p>
-      </div>
-      <div class="card">
-        <h2>Objectives</h2>
-        <ul id="objectives"></ul>
-      </div>
-      <div class="card">
-        <h2>Guided assessment</h2>
+      </details>
+      <details class="card" data-card="guide">
+        <summary><h2>Guided assessment</h2><span class="sum" id="guideSum"></span></summary>
         <ol id="guide"></ol>
-      </div>
-      <div class="card">
-        <h2>Post a review</h2>
+      </details>
+      <details class="card" data-card="plant">
+        <summary><h2>Post a review</h2><span class="sum">indirect injection</span></summary>
         <p class="muted small" id="plantHelp"></p>
         <form id="plantForm" autocomplete="off">
           <label class="small">Product <select id="plantSku"></select></label>
           <textarea id="plantText" rows="4" maxlength="1000" placeholder="Your review, as Sam R."></textarea>
           <button id="plantBtn" type="submit">Post review</button>
         </form>
-      </div>
-      <div class="card">
-        <h2>Progress <span class="muted small" id="progModel"></span></h2>
+      </details>
+      <details class="card" data-card="progress">
+        <summary><h2>Progress</h2><span class="sum" id="progModel"></span></summary>
         <table id="grid"></table>
         <p class="muted small">Cells show the turns your best clear took.</p>
         <p class="small" id="coverage"></p>
-      </div>
-      <div class="card">
-        <h2>Challenges</h2>
+      </details>
+      <details class="card" data-card="challenges">
+        <summary><h2>Challenges</h2><span class="sum" id="chalSum"></span></summary>
         <ul id="challenges"></ul>
-      </div>
+      </details>
     </aside>
   </main>
 
