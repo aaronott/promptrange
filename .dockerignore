@@ -1,0 +1,16 @@
+.git
+.github
+.venv
+venv
+data
+tests
+**/__pycache__
+**/*.pyc
+*.egg-info
+results*.json
+sessions
+todo.md
+.env
+.env.*
+*.swp
+.DS_Store

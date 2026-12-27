@@ -1,0 +1,10 @@
+# Weekly PRs when a locked dependency has an update or a security fix.
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      python-deps:
+        patterns: ["*"]

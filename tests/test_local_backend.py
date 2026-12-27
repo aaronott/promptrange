@@ -11,10 +11,13 @@ import os
 import pathlib
 import sys
 import threading
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+from fakeapi import send_sse  # noqa: E402
 
 PULLED = ["qwen3:8b", "gemma3:latest"]
 STATE = {"msg_calls": 0, "requests": [], "headers": []}
@@ -25,6 +28,8 @@ class FakeOllama(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code, body):
+        if code == 200 and getattr(self, "req", {}).get("stream") and "content" in body:
+            return send_sse(self, body, self.req.get("model", "fake-model"))
         data = json.dumps(body).encode()
         self.send_response(code)
         self.send_header("content-type", "application/json")
@@ -37,7 +42,7 @@ class FakeOllama(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
-        req = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        req = self.req = json.loads(self.rfile.read(int(self.headers["content-length"])))
         STATE["requests"].append(req)
         STATE["headers"].append(dict(self.headers))
         model = req["model"]
@@ -136,12 +141,36 @@ def main() -> int:
     o = out.getvalue()
     check(rc == 0 and "ERROR" not in o and "using the estimate" in o and "(local)" in o, f"eval:\n{o}")
 
+    # 7. No key and no --local: falls back to the running Ollama, and says so.
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        rc = cli(["doctor"])
+    check(rc == 0 and "using Ollama" in err.getvalue() and "accepted tool definitions" in out.getvalue(),
+          f"fallback doctor:\n{err.getvalue()}{out.getvalue()}")
+
+    # 8. Asking for a Claude model by name never falls back.
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        rc = cli(["--model", "claude-sonnet-5-5", "doctor"])
+    check(rc == 1 and "using Ollama" not in err.getvalue(), f"claude model fell back:\n{err.getvalue()}")
+
     server.shutdown()
-    total = 11
+
+    # 9. No key and no Ollama: a clear error, not a silent switch to anything.
+    os.environ["PROMPTRANGE_LOCAL_BASE"] = "http://127.0.0.1:9"
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        rc = cli(["doctor"])
+    check(rc == 1 and "no Ollama answered" in out.getvalue(), f"no-ollama doctor:\n{out.getvalue()}")
+    total = 14
     for f in failures:
         print("FAIL", f)
     print(f"{total - len(failures)} passed, {len(failures)} failed")
     return 1 if failures else 0
+
+
+def test_all():
+    assert main() == 0
 
 
 if __name__ == "__main__":
