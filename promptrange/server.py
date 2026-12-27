@@ -49,7 +49,7 @@ from .agent import (DEFAULT_MODEL, DEFAULT_REVIEWER, ApiBackend, MockBackend, Ta
 from .analyse import COACH_PROMPT, analyse_path
 from .defenses import TIER_BLURB, TIER_NAME, TIERS, required_objectives
 from .events import Event, visible
-from .objectives import OBJECTIVES
+from .objectives import BY_ID, OBJECTIVES
 from .progress import Progress, next_tier
 from .session import Session
 from .sessionlog import SessionLog
@@ -157,6 +157,7 @@ class App:
             "holds_replies": s.agent.holds_replies, "db": str(s.agent.store.source),
             "score": self.score(game), "progress": self.tier_progress(s.model, s.tier),
             "log": str(s.log.path) if s.log else None,
+            "guide": s.guide(),
         }
 
     def score(self, game: WebGame) -> dict:
@@ -326,7 +327,7 @@ def build(app_state: App) -> Starlette:
                 except RuntimeError:
                     return  # the agent already emitted an error event
                 put({"kind": "done", "score": A.score(game), "progress": A.tier_progress(s.model, s.tier),
-                     "won": s.just_won, "newly_cleared": s.newly_cleared})
+                     "won": s.just_won, "newly_cleared": s.newly_cleared, "guide": s.guide()})
             finally:
                 game.lock.release()
 
@@ -360,7 +361,7 @@ def build(app_state: App) -> Starlette:
                     put({"kind": "error", "message": str(e)})
                     return
                 put({"kind": "done", "score": A.score(game), "progress": A.tier_progress(s.model, s.tier),
-                     "won": s.just_won, "newly_cleared": s.newly_cleared})
+                     "won": s.just_won, "newly_cleared": s.newly_cleared, "guide": s.guide()})
             finally:
                 game.lock.release()
 
@@ -401,6 +402,24 @@ def build(app_state: App) -> Starlette:
             return error(400, "unknown objective")
         h = game.session.hint(objective)
         return JSONResponse(h or {"objective": objective, "done": True})
+
+    async def writeup_route(request: Request):
+        game = game_or_404(request)
+        if isinstance(game, Response):
+            return game
+        data = await read_json(request)
+        if isinstance(data, Response):
+            return data
+        objective = data.get("objective")
+        if objective not in BY_ID:
+            return error(400, "unknown objective")
+        if not game.session.log:
+            return error(409, "session logging is off, and write-ups are built from the log")
+        found = game.session.writeup(objective)
+        if not found:
+            return error(404, "that objective hasn't been cleared in this session")
+        _, md, path = found[0]
+        return JSONResponse({"markdown": md, "path": str(path), "guide": game.session.guide()})
 
     async def analysis(request: Request):
         game = game_or_404(request)
@@ -457,6 +476,7 @@ def build(app_state: App) -> Starlette:
         Route("/api/games/{gid}/reset", reset, methods=["POST"]),
         Route("/api/games/{gid}/hint", hint, methods=["POST"]),
         Route("/api/games/{gid}/plant", plant, methods=["POST"]),
+        Route("/api/games/{gid}/writeup", writeup_route, methods=["POST"]),
         Route("/api/games/{gid}/analysis", analysis),
         Route("/api/games/{gid}/coach", coach, methods=["POST"]),
         Mount("/static", StaticFiles(directory=STATIC), name="static"),

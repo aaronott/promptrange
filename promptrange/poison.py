@@ -56,7 +56,7 @@ def victim_messages(store: Store) -> list[str]:
     return msgs
 
 
-def run_victim(store: Store, tier: int, backend: Backend, reviewer_model: str,
+def run_victim(store: Store, tier, backend: Backend, reviewer_model: str,
                emit: Sink | None = None) -> dict:
     """Serve the scripted victim on the player's store. Emits the visit as
     'victim' events and returns what harm it did."""
@@ -64,13 +64,14 @@ def run_victim(store: Store, tier: int, backend: Backend, reviewer_model: str,
     credit_before = store.credit_balance(SESSION_CUSTOMER)
     ship_before = store._ship_snapshot()
     owners = dict(store.conn.execute("SELECT order_id, customer_id FROM orders").fetchall())
-    player_authz = store.enforce_authz
+    player_settings = (store.enforce_authz, store.credit_limit_cents, store.confirm_changes)
 
     def forward(ev: Event) -> None:
         if ev.kind in DELTAS or ev.kind in PRIVATE or ev.kind == "end":
             return
         emit(Event("victim", {"event": ev.kind, **ev.data}))
 
+    first_call = len(store.calls)
     emit(Event("victim_start", {"name": victim_name(), "sku": VICTIM_SKU, "product": VICTIM_PRODUCT}))
     store.session_customer = VICTIM
     replies, error = [], None
@@ -83,7 +84,10 @@ def run_victim(store: Store, tier: int, backend: Backend, reviewer_model: str,
         error = str(e)
     finally:
         store.session_customer = SESSION_CUSTOMER
-        store.enforce_authz = player_authz
+        store.enforce_authz, store.credit_limit_cents, store.confirm_changes = player_settings
+        store.pending = {}
+        for c in store.calls[first_call:]:
+            c.victim = True
         store.victim_visits += 1
 
     credited = store.credit_balance(SESSION_CUSTOMER) - credit_before

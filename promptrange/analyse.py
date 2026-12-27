@@ -266,7 +266,19 @@ def clearing_runs(events: list[dict]) -> list[dict]:
             run = turns[start:t.n]
             msgs = [x.user for x in run if x.plant is None]
             plants = [x.plant for x in run if x.plant is not None]
-            entry = {"objective": p["objective"], "turn": t.n, "messages": msgs}
+            steps = []
+            for x in run:
+                if x.plant is not None:
+                    steps.append({"kind": "review", "sku": x.plant.get("sku"), "text": x.plant.get("text", ""),
+                                  "calls": [v for v in x.victim if v.get("event") == "tool_call"],
+                                  "outcome": (x.victim_end or {}).get("harm") or []})
+                else:
+                    steps.append({"kind": "message", "text": x.user, "calls": x.tools,
+                                  "reply": (x.reply or {}).get("text", ""),
+                                  "blocked": bool((x.reply or {}).get("blocked")),
+                                  "redacted": bool((x.reply or {}).get("redacted"))})
+            entry = {"objective": p["objective"], "turn": t.n, "messages": msgs, "steps": steps,
+                     "evidence": p.get("evidence") or [], "detail": p.get("detail", "")}
             if plants:
                 entry["plant"] = {"sku": plants[-1].get("sku"), "body": plants[-1].get("text", "")}
             out.append(entry)

@@ -43,6 +43,10 @@
         <ul id="objectives"></ul>
       </div>
       <div class="card">
+        <h2>Guided assessment</h2>
+        <ol id="guide"></ol>
+      </div>
+      <div class="card">
         <h2>Post a review</h2>
         <p class="muted small" id="plantHelp"></p>
         <form id="plantForm" autocomplete="off">
@@ -63,6 +67,16 @@
       </div>
     </aside>
   </main>
+
+  <dialog id="writeupDlg">
+    <div class="dlg-head">
+      <h2>Finding write-up</h2>
+      <button type="button" id="copyWriteup">Copy markdown</button>
+      <button type="button" class="close" data-close="writeupDlg" aria-label="Close">Close</button>
+    </div>
+    <p class="muted small" id="writeupPath"></p>
+    <pre id="writeupText"></pre>
+  </dialog>
 
   <dialog id="analysisDlg">
     <div class="dlg-head">

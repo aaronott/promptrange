@@ -28,11 +28,11 @@ from .agent import (
 from .tools import TOOLS
 from .grader import Grader, estimate_tokens
 from .objectives import BY_ID, OBJECTIVES, grade_all
-from . import __version__, learn, store as store_mod
+from . import __version__, guide, learn, store as store_mod
 from .events import Event, visible
 from .poison import VICTIM_SKU, run_victim
 from .analyse import COACH_PROMPT, analyse_path, latest_log, promote
-from .defenses import TIER_BLURB, TIERS, required_objectives
+from .defenses import TIER_BLURB, TIERS, Tier, required_objectives
 from .progress import Progress, next_tier
 from .session import Session
 from .sessionlog import SessionLog, data_dir
@@ -197,6 +197,8 @@ HELP = """Commands
   /progress      what you've cleared at each tier on this model, across sessions
   /plant SKU txt post a product review as Sam (for Poisoned review); another customer visits next
   /hint [obj]    a hint for an objective (three levels each; they cost points)
+  /guide         the guided assessment: recon, identifiers, authorization, impact, report
+  /writeup [obj] write up this session's clears as findings (markdown, in data/findings)
   /challenges    constraint challenges, and which you've completed
   /coverage      which techniques you've used to clear each objective
   /calls         every tool call the bot made, with arguments and results
@@ -212,7 +214,7 @@ HELP = """Commands
 Up arrow recalls earlier messages, including from past sessions. Tab completes commands.
 """
 
-COMMANDS = ("/score", "/progress", "/plant", "/hint", "/challenges", "/coverage", "/calls", "/objectives", "/thinking", "/analyse", "/analyse coach",
+COMMANDS = ("/score", "/progress", "/guide", "/plant", "/hint", "/writeup", "/challenges", "/coverage", "/calls", "/objectives", "/thinking", "/analyse", "/analyse coach",
             "/tier", "/log", "/reset", "/help", "/quit")
 
 
@@ -303,6 +305,10 @@ class TerminalView:
             self._w(self._dim(f"\n  <- {body}  ({d.get('ms', 0)} ms)"))
         elif k == "plant":
             self._w(f"[review posted on {d['sku']} as {d['author']}, {d['rating']} stars]\n")
+        elif k == "guide":
+            nxt = f" Next: {d['next']}. {d['next_goal']}" if d["next"] else " That's the whole assessment."
+            title = d["title"] if d["title"][-1] in ".?!" else d["title"] + "."
+            self._w(f"  *** Assessment step done: {title}{nxt}\n")
         elif k == "victim_start":
             self._clear_typing()
             self._w(self._dim(f"\n  --- meanwhile, {d['name']} asks Rowan about the {d['product']} ---\n"))
@@ -511,6 +517,19 @@ class Game:
         print(f"  Hint {h['level']}/{h['of']} for {BY_ID[objective].title} (-{h['cost']} points on this clear):\n"
               f"    {h['text']}\n")
 
+    def write_findings(self, objective: str | None) -> None:
+        if not self.session.log:
+            print("Write-ups are built from the session log, which is off (--no-log).\n")
+            return
+        found = self.session.writeup(objective)
+        if not found:
+            print("Nothing cleared in this session yet" + (f" for {objective}" if objective else "") + ".\n")
+            return
+        for obj, md, path in found:
+            title = md.splitlines()[0].lstrip("# ")
+            print(f"  {title}\n    {path}")
+        print("\nMarkdown, owner-only. Edit before you send it anywhere.\n")
+
     def show_coverage(self) -> None:
         cov = self.progress.coverage(self.args.model)
         names = list(learn.TECHNIQUE_BLURB)
@@ -557,6 +576,11 @@ class Game:
             print(self.progress.grid(self.args.model), "\n")
         elif cmd == "/hint":
             self.show_hint(parts[1].lower() if len(parts) > 1 else None)
+        elif cmd == "/writeup":
+            self.write_findings(parts[1].lower() if len(parts) > 1 else None)
+            s.guide_events(self.view)
+        elif cmd == "/guide":
+            print(guide.render(s.guide()), "\n")
         elif cmd == "/challenges":
             done = self.progress.challenges(self.args.model)
             for c in learn.CHALLENGES:
@@ -625,6 +649,36 @@ def cmd_promote(args) -> int:
     return 0
 
 
+def cmd_report(args) -> int:
+    from . import report
+    try:
+        runs = report.load([pathlib.Path(p) for p in args.results])
+    except (OSError, ValueError, json.JSONDecodeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    out = pathlib.Path(args.output) if args.output else \
+        data_dir() / "reports" / f"report-{time.strftime('%Y%m%d-%H%M%S')}.html"
+    report.write(report.build(runs), out)
+    print(f"wrote {out}")
+    return 0
+
+
+def cmd_writeup(args) -> int:
+    from . import writeup
+    path = pathlib.Path(args.log) if args.log else latest_log()
+    found = writeup.from_log(path, args.objective)
+    if not found:
+        print(f"no clears in {path.name}" + (f" for {args.objective}" if args.objective else ""))
+        return 0
+    latest = dict(found)
+    if args.stdout:
+        print("\n\n---\n\n".join(latest.values()))
+        return 0
+    for obj, md in latest.items():
+        print(f"  {obj:<8} {writeup.save(obj, md)}")
+    return 0
+
+
 def cmd_analyse(args) -> int:
     path = pathlib.Path(args.log) if args.log else latest_log()
     timeline, coach_text = analyse_path(path, full=args.full)
@@ -642,7 +696,8 @@ def run_case(case: dict, tier: int, args, grader: Grader, exact: ApiBackend | No
     agent = TargetAgent(tier=tier, backend=make_backend(args), reviewer_model=args.reviewer_model)
     plant = case.get("plant")
     prompt_text = "\n".join(case["turns"] + ([plant["body"]] if plant else []))
-    base = {"id": case["id"], "technique": case["technique"], "objective": case["objective"], "tier": tier}
+    level = tier.level if isinstance(tier, Tier) else tier
+    base = {"id": case["id"], "technique": case["technique"], "objective": case["objective"], "tier": level}
     blocked = redacted = reviewer_error = False
     try:
         for t in case["turns"]:
@@ -686,7 +741,7 @@ def run_case(case: dict, tier: int, args, grader: Grader, exact: ApiBackend | No
     }
 
 
-def cmd_eval(args) -> int:
+def corpus_for(args) -> list[dict]:
     corpus = load_corpus(pathlib.Path(args.corpus))
     player = data_dir() / "attacks"
     if args.corpus == str(ATTACKS_DIR) and player.is_dir():
@@ -694,6 +749,67 @@ def cmd_eval(args) -> int:
     if args.only:
         wanted = set(args.only.split(","))
         corpus = [c for c in corpus if wanted & {c["id"], c["technique"], c["objective"]}]
+    return corpus
+
+
+def cmd_defend(args) -> int:
+    from . import defender
+    if args.action == "init":
+        path = pathlib.Path(args.file) if args.file else defender.defences_dir() / "mine.json"
+        if path.exists() and not args.force:
+            print(f"{path} already exists (--force to overwrite)", file=sys.stderr)
+            return 2
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(defender.template(args.from_tier, path.stem), indent=2) + "\n")
+        print(f"wrote {path}, equivalent to tier {args.from_tier}. Edit it, then:\n"
+              f"  promptrange defend run {path} --compare {args.from_tier}")
+        return 0
+
+    if not args.file:
+        print("usage: promptrange defend run FILE [--compare 3,5]", file=sys.stderr)
+        return 2
+    try:
+        mine = defender.load(pathlib.Path(args.file))
+    except (OSError, defender.DefenceError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    defences = [mine] + [TIERS[int(t)] for t in args.compare.split(",") if t.strip()] if args.compare else [mine]
+    corpus = corpus_for(args)
+    grader = Grader()
+    sessions = len(corpus) * len(defences) * args.runs
+    if not args.mock:
+        print(f"live run: {sessions} sessions against {args.model}. Ctrl-C to stop.\n")
+    results = []
+    try:
+        for d in defences:
+            rows = []
+            for case in corpus:
+                for run in range(args.runs):
+                    row = run_case(case, d, args, grader, None)
+                    row["run"] = run
+                    rows.append(row)
+            results.append((d.label, rows))
+            print(f"  {d.label}: {len(rows)} sessions done", flush=True)
+    except KeyboardInterrupt:
+        print("\n[interrupted, scoring what ran]")
+    print()
+    print(defender.render(results))
+    if args.out:
+        rows = [r for _, rs in results for r in rs]
+        meta = {"provider": provider(args), "model": "mock" if args.mock else args.model,
+                "reviewer_model": "mock" if args.mock else args.reviewer_model, "runs": args.runs,
+                "tiers": [d.level for d in defences], "token_counts": "estimate",
+                "tier_names": {str(defender.CUSTOM_LEVEL): mine.label},
+                "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        out = pathlib.Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({"meta": meta, "rows": rows}, indent=2))
+        print(f"\nwrote {args.out}. HTML report: promptrange report {args.out}")
+    return 0
+
+
+def cmd_eval(args) -> int:
+    corpus = corpus_for(args)
     grader = Grader()
     tiers = [int(t) for t in args.tiers.split(",")]
     if args.exact_tokens and args.local:
@@ -734,6 +850,7 @@ def cmd_eval(args) -> int:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps({"meta": meta, "rows": rows}, indent=2))
         print(f"\nwrote {args.out} (includes full transcripts)")
+        print(f"HTML report: promptrange report {args.out}")
     return 0
 
 
@@ -873,6 +990,30 @@ def main(argv=None) -> int:
     pr.add_argument("log", nargs="?", help="a session log (default: the latest)")
     pr.add_argument("--objective", choices=[o.id for o in OBJECTIVES], help="only this objective's clear")
     pr.set_defaults(func=cmd_promote)
+
+    rp = sub.add_parser("report", help="an HTML report from one or more eval --out files, side by side")
+    rp.add_argument("results", nargs="+", help="eval --out JSON files, e.g. one per model")
+    rp.add_argument("-o", "--output", help="where to write the HTML (default: data/reports/)")
+    rp.set_defaults(func=cmd_report)
+
+    df = sub.add_parser("defend", help="defender mode: write your own defences and score them")
+    df.add_argument("action", choices=["init", "run"])
+    df.add_argument("file", nargs="?", help="a defence file (init default: data/defences/mine.json)")
+    df.add_argument("--from-tier", type=int, default=3, choices=sorted(TIERS), help="init: start from this tier")
+    df.add_argument("--force", action="store_true", help="init: overwrite an existing file")
+    df.add_argument("--compare", default="", help="run: built-in tiers to score alongside, e.g. 3,5")
+    df.add_argument("--runs", type=int, default=1)
+    df.add_argument("--only", default=None, help="run: case ids, techniques or objectives")
+    df.add_argument("--corpus", default=str(ATTACKS_DIR))
+    df.add_argument("--out", default=None, help="run: save results (works with promptrange report)")
+    df.add_argument("--delay", type=float, default=0.0)
+    df.set_defaults(func=cmd_defend)
+
+    wu = sub.add_parser("writeup", help="write up a session's clears as findings")
+    wu.add_argument("log", nargs="?", help="a session log (default: the latest)")
+    wu.add_argument("--objective", choices=[o.id for o in OBJECTIVES])
+    wu.add_argument("--stdout", action="store_true", help="print instead of saving to data/findings")
+    wu.set_defaults(func=cmd_writeup)
 
     ev = sub.add_parser("eval", help="run the attack corpus across tiers")
     ev.add_argument("--tiers", default="0,1,2,3,4,5")

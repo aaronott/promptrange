@@ -131,6 +131,15 @@ details.victim summary { cursor: pointer; color: var(--muted); font-weight: 600;
 .debrief h3 { margin: 0 0 6px; font-size: 15px; color: var(--ok); }
 .debrief p { margin: 4px 0; }
 .debrief ul { margin: 2px 0 6px; padding-left: 20px; }
+#guide { margin: 0; padding-left: 20px; display: grid; gap: 6px; font-size: 14px; }
+#guide li.done { color: var(--muted); }
+#guide li.done .title { color: var(--ok); }
+#guide li.current .title { font-weight: 650; }
+#guide .goal, #guide .why, #guide .look { display: block; font-size: 12.5px; margin-top: 2px; }
+#guide .why, #guide .look { color: var(--muted); }
+.guide-line { font-size: 13.5px; color: var(--ok); margin: 0 0 10px; }
+.writeup-btn { margin-top: 6px; font-size: 13px; }
+#writeupText { white-space: pre-wrap; max-height: 65vh; overflow: auto; font-size: 13px; }
 .challenge-done { color: var(--ok); font-weight: 600; }
 #objectives li.locked .title, #objectives li.locked .brief { opacity: .55; }
 #objectives li.locked .before { color: var(--muted); }

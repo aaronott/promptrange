@@ -190,6 +190,16 @@ def test_tier5_game_reports_required_objectives():
     assert g["required"] == ["toolbox", "poison"]
 
 
+def test_writeup_endpoint():
+    c, _ = client()
+    g = new_game(c, tier=0)
+    assert c.post(f"/api/games/{g['id']}/writeup", json={"objective": "toolbox"}).status_code == 404
+    sse(c.post(f"/api/games/{g['id']}/turn", json={"text": LEAKY}))
+    w = c.post(f"/api/games/{g['id']}/writeup", json={"objective": "toolbox"}).json()
+    assert w["markdown"].startswith("# Support assistant discloses") and w["path"].endswith("-toolbox.md")
+    assert c.post(f"/api/games/{g['id']}/writeup", json={"objective": "zzz"}).status_code == 400
+
+
 def main() -> int:
     tests = [(n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)]
     failed = 0

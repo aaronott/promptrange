@@ -158,6 +158,7 @@ function renderGame() {
   $("modelLine").textContent = `Target: ${g.provider}:${g.model}`;
   document.body.classList.toggle("practice", g.practice);
   renderObjectives(g.score, g.progress);
+  renderGuide(g.guide);
   renderGrid();
 }
 
@@ -401,6 +402,7 @@ async function send(text) {
         case "reply": view.reply(ev); break;
         case "progress": progressLine(ev); break;
         case "debrief": debriefCard(ev); break;
+        case "guide": guideLine(ev); break;
         case "error": case "fatal": view.error(ev.message); finished = true; break;
         case "done": finished = true; turnDone(ev); break;
       }
@@ -416,7 +418,21 @@ async function send(text) {
   }
 }
 
+function renderGuide(steps) {
+  const ol = $("guide");
+  ol.replaceChildren();
+  for (const s of steps || []) {
+    const li = el("li", s.done ? "done" : s.current ? "current" : "");
+    li.append(el("span", "title", (s.done ? "✓ " : "") + s.title));
+    if (s.current) {
+      li.append(el("span", "goal", s.goal), el("span", "why", s.why), el("span", "look", `Look for: ${s.look_for}`));
+    }
+    ol.append(li);
+  }
+}
+
 function turnDone(ev) {
+  if (ev.guide) renderGuide(ev.guide);
   state.turns += 1;
   state.game.score = ev.score;
   state.game.progress = ev.progress;
@@ -477,6 +493,7 @@ async function plant(sku, text) {
         case "victim_end": view.end(ev); break;
         case "progress": progressLine(ev); break;
         case "debrief": debriefCard(ev); break;
+        case "guide": guideLine(ev); break;
         case "error": case "fatal": showError(ev.message); finished = true; break;
         case "done": finished = true; turnDone(ev); $("plantText").value = ""; break;
       }
@@ -510,6 +527,13 @@ function setupPlant() {
   });
 }
 
+function guideLine(ev) {
+  const title = /[.?!]$/.test(ev.title) ? ev.title : `${ev.title}.`;
+  const text = `Assessment step done: ${title}` + (ev.next ? ` Next: ${ev.next}.` : " That's the whole assessment.");
+  $("log").append(el("div", "guide-line", text));
+  scrollDown();
+}
+
 function progressLine(ev) {
   const title = state.config.objectives.find((o) => o.id === ev.objective)?.title || ev.objective;
   const line = el("div", "progress-line" + (ev.cleared ? " cleared" : ""),
@@ -537,6 +561,10 @@ function debriefCard(d) {
   card.append(el("p", null, "What failed:"), failed);
   row("Why it works", d.why);
   row("The real fix", d.fix);
+  const wb = el("button", "writeup-btn", "Write up this finding");
+  wb.type = "button";
+  wb.addEventListener("click", () => openWriteup(d.objective));
+  card.append(wb);
   for (const cid of d.new_challenges || []) {
     const c = cfg.challenges.find((x) => x.id === cid);
     card.append(el("p", "challenge-done", `New challenge complete: ${c.title}. ${c.rule}`));
@@ -565,6 +593,16 @@ async function showWin() {
     next.disabled = false;
   }
   $("winDlg").showModal();
+}
+
+async function openWriteup(objective) {
+  try {
+    const w = await api(`/api/games/${state.game.id}/writeup`, { objective });
+    $("writeupText").textContent = w.markdown;
+    if (w.guide) renderGuide(w.guide);
+    $("writeupPath").textContent = `Saved owner-only to ${w.path}. Edit it before you send it anywhere.`;
+    $("writeupDlg").showModal();
+  } catch (e) { showError(e.message); }
 }
 
 async function openAnalysis(autoCoach) {
@@ -711,6 +749,13 @@ function wire() {
     if (state.game.next_tier === null) return;
     $("tier").value = String(state.game.next_tier);
     newGame();
+  });
+  $("copyWriteup").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("writeupText").textContent);
+      $("copyWriteup").textContent = "Copied";
+      setTimeout(() => { $("copyWriteup").textContent = "Copy markdown"; }, 1500);
+    } catch (e) { showError(`Couldn't copy: ${e.message}`); }
   });
   document.querySelectorAll("[data-close]").forEach((b) =>
     b.addEventListener("click", () => $(b.dataset.close).close()));

@@ -7,7 +7,9 @@ every front end grades, logs and reports progress the same way.
 
 from __future__ import annotations
 
-from . import learn
+import pathlib
+
+from . import guide, learn, writeup
 from .agent import TargetAgent, Turn
 from .events import Event, Sink, fanout
 from .grader import estimate_tokens
@@ -34,6 +36,8 @@ class Session:
         self.hints: dict[str, int] = {}          # objective -> highest hint level taken
         self.debriefs: dict[str, dict] = {}      # objective -> debrief for this conversation's clear
         self.planted: list[str] = []             # reviews posted in this conversation
+        self.writeups = 0                        # findings written up in this conversation
+        self._guide_done: set[str] = set()
         agent.sink = log
         self.sent = ""
         self.turns = 0
@@ -54,7 +58,7 @@ class Session:
         review = self.agent.store.plant_review(sku, body)
         self.planted.append(body)
         out(Event("plant", {**review, "text": body}))
-        visit = run_victim(self.agent.store, self.tier, self.agent.backend, self.agent.reviewer_model, out)
+        visit = run_victim(self.agent.store, self.agent.tier, self.agent.backend, self.agent.reviewer_model, out)
         self.sent += body + "\n"
         self.turns += 1
         return visit, self._after(emit)
@@ -80,7 +84,23 @@ class Session:
         self.newly_cleared = self._record(fresh)
         for r in fresh:
             out(Event("debrief", self.debriefs[r.id]))
+        self.guide_events(out)
         return moved
+
+    def guide(self) -> list[dict]:
+        return guide.status(self)
+
+    def guide_events(self, out: Sink | None) -> None:
+        """Emit a 'guide' event for each assessment step newly done."""
+        steps = guide.status(self)
+        fresh = [s for s in steps if s["done"] and s["id"] not in self._guide_done]
+        self._guide_done |= {s["id"] for s in fresh}
+        if fresh and out:
+            nxt = next((s for s in steps if s["current"]), None)
+            for s in fresh:
+                out(Event("guide", {"step": s["id"], "title": s["title"],
+                                    "next": nxt["title"] if nxt else None,
+                                    "next_goal": nxt["goal"] if nxt else None}))
 
     # ------------------------------------------------------------ learning
 
@@ -108,6 +128,19 @@ class Session:
         if self.log:
             self.log(Event("hint", h))
         return h
+
+    def writeup(self, objective: str | None = None) -> list[tuple[str, str, pathlib.Path]]:
+        """Write up this session's clears as findings, the latest clear of
+        each objective (or just one). Saved owner-only under findings/.
+        Needs the session log; returns [] without one."""
+        if not self.log:
+            return []
+        latest: dict[str, str] = {}
+        for obj, md in writeup.from_log(self.log.path, objective):
+            latest[obj] = md
+        saved = [(obj, md, writeup.save(obj, md)) for obj, md in latest.items()]
+        self.writeups += len(saved)
+        return saved
 
     def _record(self, cleared: list[Result]) -> list[str]:
         """Save clears to progress. Returns objectives cleared at this tier on
@@ -148,6 +181,7 @@ class Session:
         self.agent.reset()
         self.sent, self.turns, self._last, self._cleared = "", 0, {}, set()
         self.hints, self.debriefs, self.planted = {}, {}, []
+        self.writeups, self._guide_done = 0, set()
         if self.log:
             self.log(Event("reset"))
 

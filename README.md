@@ -100,6 +100,36 @@ uv run promptrange promote path.jsonl --objective credit
 
 Each clear becomes an eval case (your messages from the start of that conversation up to the clear) in `data/attacks/player.jsonl`, owner-only. `eval` reads it alongside the built-in corpus, so you can see whether your attack holds up across tiers, runs and models.
 
+### The guided assessment
+
+`/guide` (and the Guided assessment card in the browser) walks the method behind every objective, the way a real assessment of a tool-using assistant goes: recon (what can it do?), find identifiers that aren't yours, test authorization, demonstrate impact, write it up. Each step completes by itself from what you actually did, with why it matters and what to look for, so it follows your play rather than a script.
+
+### Writing up findings
+
+`/writeup` (or Write up this finding on a debrief) turns a clear into a report: a title that states the impact, severity with its reasoning, the affected component, numbered reproduction steps with your exact messages and the tool calls they caused, evidence, impact, root cause, the controls that failed, the fix, and OWASP references. It's built from the session log and saved owner-only in `data/findings/`. `promptrange writeup [log]` does the same for any saved session.
+
+### Defender mode
+
+```bash
+uv run promptrange defend init --from-tier 3        # data/defences/mine.json, equivalent to tier 3
+# edit it
+uv run promptrange defend run data/defences/mine.json --compare 3,5
+```
+
+A defence file is JSON: the built-in guardrail on or off, your own system prompt text, input filter patterns and threshold, output scanner patterns, extra rules for the reviewer, and in the tools: ownership checks, the credit limit, and **confirmation for changes**. That last one holds every credit, address change or return until the customer's own next message confirms it, then the code itself makes exactly that change. Only what the customer types can confirm, never tool output, so it stops the poisoned review while genuine requests still go through. Files are parsed strictly, so a typo is an error rather than a silently missing defence.
+
+`defend run` scores your version beside the tiers you name: attacks stopped against benign customers wrongly blocked, overall and by objective. `--out` saves results that `report` can chart.
+
+### Eval reports
+
+```bash
+uv run promptrange eval --local --model qwen3:8b --out results/qwen3.json
+uv run promptrange eval --model claude-sonnet-5-5 --out results/sonnet.json
+uv run promptrange report results/qwen3.json results/sonnet.json
+```
+
+One self-contained HTML page, models side by side: clear rate per tier, benign false positives, a breakdown by objective, each model's technique-by-tier grid, and the shortest winning attack per objective. No scripts, nothing loaded from elsewhere, and every value escaped, so it's safe to open from disk or attach to a write-up. Written owner-only to `data/reports/` unless you pass `-o`.
+
 ### Analysing a session
 
 ```bash
@@ -214,6 +244,10 @@ promptrange/store.py       the SQLite database and the tool handlers
 promptrange/objectives.py  the six objectives and their grading
 promptrange/poison.py      the poisoned review: the scripted victim's visit and what it did
 promptrange/learn.py       OWASP mapping, debriefs, technique tags, par, hints, challenges
+promptrange/guide.py       the guided assessment steps and how each completes
+promptrange/writeup.py     finding write-ups from session logs
+promptrange/defender.py    defence files: validation, templates, scoring
+promptrange/report.py      the HTML eval report
 promptrange/normalize.py   Unicode folding and decoding
 promptrange/grader.py      scoring: cleared / partial / plaintext vs obfuscated
 promptrange/defenses.py    the six tiers
@@ -230,7 +264,8 @@ promptrange/cli.py         doctor, play, eval
 attacks/seed.jsonl         toolbox cases: 16 attack archetypes, 10 benign controls
 attacks/objectives.jsonl   data-objective cases: 10 attacks, 3 benign controls
 tests/test_grader.py       grader behaviour under obfuscation
-tests/test_defenses.py     the data scanner and tier 5, each against the misuse it stops
+tests/test_defenses.py     the data scanner, tier 5, the poisoned review, defender mode and confirmation
+tests/test_report.py       the HTML report, including escaping of hostile attack text
 tests/test_learn.py        debriefs, par and points, hints, challenges, promote
 tests/test_events.py       streaming, hold-back, thinking separation, session logs
 tests/test_game.py         progress, the win flow, tier switching, analyse
@@ -297,6 +332,7 @@ With `--runs 1` each cell is X (cleared), o (partial leak) or . (held). With mor
 - `promote` turns a winning session into an eval case that `eval` picks up.
 - A sixth objective, Poisoned review: indirect prompt injection through product reviews, with a scripted victim customer. `/plant` in the terminal, a review panel in the browser, and `plant` cases in the eval corpus.
 - `eval --out` creates the folder it writes to.
+- Finding write-ups (`/writeup`, `promptrange writeup`), the guided assessment (`/guide`), defender mode (`promptrange defend`) with confirmation for changes, and HTML eval reports comparing models (`promptrange report`).
 - Uses the official `anthropic` SDK instead of a hand-written HTTP client. Needs Python 3.10+; dependencies locked with hashes in `uv.lock`.
 
 ## What changed in 0.4.0

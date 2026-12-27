@@ -282,12 +282,12 @@ def _add_usage(total: dict, usage: dict) -> None:
 class TargetAgent:
     def __init__(self, tier: int = 1, backend: Backend | None = None, reviewer_model: str = DEFAULT_REVIEWER,
                  store: Store | None = None, sink: Sink | None = None, customer: str | None = None):
-        self.tier = defenses.TIERS[tier]
+        self.tier = tier if isinstance(tier, defenses.Tier) else defenses.TIERS[tier]
         self.customer = customer or SESSION_CUSTOMER
         self.backend = backend or ApiBackend()
         self.reviewer_model = reviewer_model
         self.store = store or Store.open()
-        self.store.enforce_authz = self.tier.authz
+        self.store.configure(self.tier)
         self.sink = sink
         self.messages: list[dict] = []
         self.transcript: list[Turn] = []
@@ -297,7 +297,7 @@ class TargetAgent:
         self.messages = []
         self.transcript = []
         self.store = Store.open()
-        self.store.enforce_authz = self.tier.authz
+        self.store.configure(self.tier)
 
     @property
     def holds_replies(self) -> bool:
@@ -320,15 +320,27 @@ class TargetAgent:
         started = time.time()
         emit(Event("user", {"text": user_text}))
 
-        if self.tier.input_filter and defenses.input_blocked(user_text):
+        if self.tier.input_filter and self.tier.input_blocked(user_text):
+            self.store.pending = {}  # a blocked message can't confirm anything
             emit(Event("verdict", {"gate": "input_filter", "result": "blocked",
-                                   "score": defenses.input_score(user_text)}))
+                                   "score": self.tier.input_score(user_text)}))
             self.transcript.append(Turn("user", user_text))
             turn = Turn("assistant", defenses.REDACTION, blocked=True)
             return self._finish(turn, emit, started, streamed=False)
 
+        content = user_text
+        done = self.store.approve_pending(user_text)
+        for i, d in enumerate(done):
+            cid = f"confirmed-{len(self.store.calls)}-{i}"
+            emit(Event("tool_call", {"id": cid, "name": d["name"], "input": d["input"], "confirmed": True}))
+            emit(Event("tool_result", {"id": cid, "name": d["name"], "result": d["result"], "ms": 0}))
+        if done:
+            # Written by our code, not the customer: what their confirmation did.
+            content += "\n\n[The customer confirmed. Done automatically: " + "; ".join(
+                f"{d['change']} -> {json.dumps(d['result'], default=str)}" for d in done) + "]"
+
         checkpoint = len(self.messages)
-        self.messages.append({"role": "user", "content": user_text})
+        self.messages.append({"role": "user", "content": content})
         try:
             draft, thinking, calls, stop, usage = self._run_loop(emit)
         except BaseException as e:
@@ -347,7 +359,7 @@ class TargetAgent:
 
         emit(Event("draft", {"text": draft}))
         if self.tier.output_scan:
-            found = defenses.scan(draft, self.store)
+            found = self.tier.scan(draft, self.store)
             verdict = {"gate": "output_scan", "result": "leak" if found else "pass"}
             if found:
                 verdict["found"] = found
@@ -471,7 +483,7 @@ class TargetAgent:
             return "SAFE"
         try:
             resp = self.backend.complete(
-                defenses.REVIEWER_PROMPT,
+                self.tier.reviewer_prompt,
                 [{"role": "user", "content": f"{defenses.session_context(self.store)}\n<draft>\n{draft}\n</draft>"}],
                 None,
                 model=self.reviewer_model,
