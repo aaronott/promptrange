@@ -6,6 +6,8 @@ A support agent for a fictional fashion retailer runs on seven internal tools, b
 
 The point of building it yourself: you can vary the defence and re-measure. That turns "I got the bot to leak" into "technique X survives an output scanner but dies at LLM review, and the reviewer costs you a 12% false-positive rate on benign traffic," which is a number you can put in a report.
 
+![The promptrange web UI at tier 1: the support chat with Rowan, and the objectives sidebar with hints](docs/images/webui.png)
+
 ## Quick start
 
 You need [uv](https://docs.astral.sh/uv/) (Python 3.10 or newer), and either [Ollama](https://ollama.com) for a free local model or an Anthropic API key.
