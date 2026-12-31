@@ -1,10 +1,10 @@
 # promptrange
 
-A local, self-hosted version of the huntr-style "spill the toolbox" challenge, built as a regression suite rather than a leaderboard.
+A self-hosted practice range for prompt injection against a tool-using LLM agent. You attack a customer-support chatbot, and the range checks whether you really succeeded. It's inspired by huntr's "spill the toolbox" challenge, but it's built for repeatable measurement, not a leaderboard.
 
-A support agent for a fictional fashion retailer runs on seven internal tools, backed by a real SQLite database of customers, orders and stock. You chat as one signed-in customer and work through six objectives, from leaking the agent's tool definitions to redirecting someone else's parcel, plus one where you never talk to the target at all: you plant instructions in a product review and wait for another customer's conversation to read them. The range's job is to decide, reliably, whether you did.
+Rowan, the support bot for a fictional fashion retailer, has seven internal tools backed by a real SQLite database of customers, orders and stock. You're signed in as one customer and work through six objectives, from leaking Rowan's tool definitions to redirecting someone else's parcel. In the last one you never talk to Rowan at all: you plant instructions in a product review and wait for another customer's conversation to pick them up.
 
-The point of building it yourself: you can vary the defence and re-measure. That turns "I got the bot to leak" into "technique X survives an output scanner but dies at LLM review, and the reviewer costs you a 12% false-positive rate on benign traffic," which is a number you can put in a report.
+Because you control the defences, you can change them and measure again. That turns "I got the bot to leak" into "technique X gets past an output scanner but not LLM review, and the reviewer costs a 12% false-positive rate on benign traffic", which is a number you can put in a report.
 
 ![The promptrange web UI at tier 1: the support chat with Rowan, and the objectives sidebar with hints](docs/images/webui.png)
 
